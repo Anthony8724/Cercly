@@ -9,8 +9,11 @@ class SolicitudRepositoryFalso implements SolicitudEstablecimientoRepository {
 
   @override
   Future<List<EstablecimientoSolicitudOpcion>> listarEstablecimientosParaTipo(
-    String tipo,
-  ) async {
+    String tipo, {
+    String busqueda = '',
+    int offset = 0,
+    String? id,
+  }) async {
     tiposConsultados.add(tipo);
     return const [
       EstablecimientoSolicitudOpcion(
@@ -20,6 +23,11 @@ class SolicitudRepositoryFalso implements SolicitudEstablecimientoRepository {
       ),
     ];
   }
+
+  @override
+  Future<List<EstablecimientoSolicitudOpcion>> listarAsociadosParaTipo(
+    String tipo,
+  ) async => [];
 
   @override
   Future<String> crear({

@@ -58,6 +58,9 @@ class _SolicitudesAdministradorScreenState
       builder: (_) {
         return _DialogoRespuesta(
           aprobando: aprobando,
+          correccionManual:
+              detalle.solicitud.tipo ==
+              SolicitudEstablecimientoModel.tipoCorreccion,
           nombreEstablecimiento: detalle.nombreEstablecimiento,
         );
       },
@@ -91,7 +94,10 @@ class _SolicitudesAdministradorScreenState
         SnackBar(
           content: Text(
             aprobando
-                ? 'Solicitud aprobada correctamente.'
+                ? detalle.solicitud.tipo ==
+                          SolicitudEstablecimientoModel.tipoCorreccion
+                      ? 'Revisión aprobada. La ficha no se modificó automáticamente.'
+                      : 'Solicitud aprobada correctamente.'
                 : 'Solicitud rechazada correctamente.',
           ),
         ),
@@ -845,8 +851,10 @@ class _DialogoRespuesta extends StatefulWidget {
   const _DialogoRespuesta({
     required this.aprobando,
     required this.nombreEstablecimiento,
+    this.correccionManual = false,
   });
 
+  final bool correccionManual;
   final bool aprobando;
   final String nombreEstablecimiento;
 
@@ -891,6 +899,12 @@ class _DialogoRespuestaState extends State<_DialogoRespuesta> {
                   : 'Indica por qué se rechazará la solicitud para '
                         '"${widget.nombreEstablecimiento}".',
             ),
+            if (widget.correccionManual) ...[
+              const SizedBox(height: 12),
+              const Text(
+                'Esta revisión solo registra la decisión sobre la solicitud. No cambia los datos del establecimiento automáticamente.',
+              ),
+            ],
             const SizedBox(height: 16),
             TextFormField(
               controller: _motivoController,

@@ -9,6 +9,7 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 import '../../../shared/ui/cercly_ui.dart';
 
 import '../models/solicitud_establecimiento_model.dart';
+import '../widgets/selector_establecimiento.dart';
 import '../services/solicitud_establecimiento_service.dart';
 
 class NuevaSolicitudScreen extends StatefulWidget {
@@ -37,6 +38,10 @@ class _NuevaSolicitudScreenState extends State<NuevaSolicitudScreen> {
   late Future<List<EstablecimientoSolicitudOpcion>> _establecimientosFuture;
 
   String? _establecimientoId;
+  EstablecimientoSolicitudOpcion? _seleccion;
+  List<EstablecimientoSolicitudOpcion> _asociados = [];
+  int _versionCarga = 0;
+  bool _destinoNoDisponible = false;
   late String _tipo;
   bool _guardando = false;
 
@@ -56,7 +61,51 @@ class _NuevaSolicitudScreenState extends State<NuevaSolicitudScreen> {
   }
 
   void _cargarEstablecimientos() {
-    _establecimientosFuture = _service.listarEstablecimientosParaTipo(_tipo);
+    _establecimientosFuture = _cargarOpciones();
+  }
+
+  Future<List<EstablecimientoSolicitudOpcion>> _cargarOpciones() async {
+    final version = ++_versionCarga;
+    final tipo = _tipo;
+    final id = _establecimientoId;
+    final asociados = await _service.listarAsociadosParaTipo(tipo);
+    final opciones = await _service.listarEstablecimientosParaTipo(
+      tipo,
+      id: id,
+    );
+    if (!mounted || version != _versionCarga) return [];
+    _asociados = asociados;
+    final candidatos = {
+      for (final e in [...asociados, ...opciones]) e.id: e,
+    };
+    _seleccion = id != null
+        ? {for (final e in opciones) e.id: e}[id]
+        : asociados.length == 1
+        ? asociados.single
+        : null;
+    _destinoNoDisponible = id != null && _seleccion == null;
+    _establecimientoId = _seleccion?.id;
+    return candidatos.values.toList();
+  }
+
+  Future<void> _elegirEstablecimiento() async {
+    final seleccionado =
+        await showModalBottomSheet<EstablecimientoSolicitudOpcion>(
+          context: context,
+          isScrollControlled: true,
+          useSafeArea: true,
+          builder: (_) => SelectorEstablecimiento(
+            service: _service,
+            tipo: _tipo,
+            asociados: _asociados,
+          ),
+        );
+    if (!mounted || seleccionado == null) return;
+    setState(() {
+      _seleccion = seleccionado;
+      _destinoNoDisponible = false;
+      _establecimientoId = seleccionado.id;
+    });
   }
 
   void _recargar() {
@@ -67,6 +116,8 @@ class _NuevaSolicitudScreenState extends State<NuevaSolicitudScreen> {
     setState(() {
       _tipo = tipo;
       _establecimientoId = null;
+      _seleccion = null;
+      _destinoNoDisponible = false;
       _cargarEstablecimientos();
     });
   }
@@ -78,7 +129,7 @@ class _NuevaSolicitudScreenState extends State<NuevaSolicitudScreen> {
       case SolicitudEstablecimientoModel.tipoAcceso:
         return 'No hay establecimientos administrados disponibles.';
       default:
-        return 'No hay establecimientos públicos disponibles.';
+        return 'No hay establecimientos disponibles para informar una corrección.';
     }
   }
 
@@ -88,7 +139,7 @@ class _NuevaSolicitudScreenState extends State<NuevaSolicitudScreen> {
         return 'Solicita permiso para colaborar en la administración '
             'del establecimiento.';
       case SolicitudEstablecimientoModel.tipoCorreccion:
-        return 'Informa datos incorrectos que deben ser revisados.';
+        return 'Describe los datos que deseas corregir. La revisión es manual; enviar esta solicitud no modifica la ficha.';
       default:
         return 'Solicita convertirte en el propietario principal '
             'del establecimiento.';
@@ -222,44 +273,6 @@ class _NuevaSolicitudScreenState extends State<NuevaSolicitudScreen> {
                     final establecimientos =
                         snapshot.data ?? <EstablecimientoSolicitudOpcion>[];
 
-                    if (establecimientos.isEmpty && widget.bloquearTipo) {
-                      return Center(
-                        child: Padding(
-                          padding: const EdgeInsets.all(20),
-                          child: CerclySectionCard(
-                            child: Column(
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                Container(
-                                  width: 68,
-                                  height: 68,
-                                  decoration: BoxDecoration(
-                                    color: SkyPalette.of(context).soft,
-                                    shape: BoxShape.circle,
-                                  ),
-                                  child: Icon(
-                                    Icons.storefront_outlined,
-                                    size: 34,
-                                    color: SkyPalette.of(context).primary,
-                                  ),
-                                ),
-                                const SizedBox(height: 14),
-                                Text(
-                                  _mensajeSinResultados,
-                                  textAlign: TextAlign.center,
-                                  style: TextStyle(
-                                    color: SkyPalette.of(context).text,
-                                    fontSize: 17,
-                                    fontWeight: FontWeight.w900,
-                                  ),
-                                ),
-                              ],
-                            ),
-                          ),
-                        ),
-                      );
-                    }
-
                     return SingleChildScrollView(
                       padding: const EdgeInsets.fromLTRB(16, 18, 16, 28),
                       child: Form(
@@ -272,6 +285,13 @@ class _NuevaSolicitudScreenState extends State<NuevaSolicitudScreen> {
                               icon: Icons.info_outline_rounded,
                             ),
                             const SizedBox(height: 16),
+                            if (_destinoNoDisponible) ...[
+                              const CerclyInfoBanner(
+                                text: 'El establecimiento de origen no está disponible para esta solicitud. Puedes buscar otro.',
+                                icon: Icons.info_outline,
+                              ),
+                              const SizedBox(height: 16),
+                            ],
                             CerclySectionCard(
                               child: Column(
                                 crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -289,79 +309,58 @@ class _NuevaSolicitudScreenState extends State<NuevaSolicitudScreen> {
                                     ),
                                     const SizedBox(height: 14),
                                   ],
-                                  DropdownButtonFormField<String>(
-                                    initialValue:
-                                        establecimientos.any(
-                                          (item) =>
-                                              item.id == _establecimientoId,
-                                        )
-                                        ? _establecimientoId
-                                        : null,
-                                    decoration: const InputDecoration(
-                                      labelText: 'Establecimiento',
-                                      prefixIcon: Icon(
-                                        Icons.storefront_rounded,
-                                      ),
+                                  FormField<String>(
+                                    key: ValueKey(
+                                      'seleccion-$_establecimientoId',
                                     ),
-                                    items: establecimientos.map((
-                                      establecimiento,
-                                    ) {
-                                      return DropdownMenuItem<String>(
-                                        value: establecimiento.id,
-                                        child: Text(
-                                          establecimiento.nombre,
-                                          overflow: TextOverflow.ellipsis,
-                                        ),
-                                      );
-                                    }).toList(),
-                                    onChanged:
-                                        _guardando || establecimientos.isEmpty
-                                        ? null
-                                        : (valor) {
-                                            setState(() {
-                                              _establecimientoId = valor;
-                                            });
-                                          },
-                                    validator: (valor) {
-                                      if (valor == null || valor.isEmpty) {
-                                        return 'Selecciona un establecimiento.';
-                                      }
-                                      return null;
-                                    },
-                                  ),
-                                  if (_establecimientoId != null) ...[
-                                    const SizedBox(height: 8),
-                                    Row(
+                                    initialValue: _establecimientoId,
+                                    validator: (id) => id == null
+                                        ? 'Selecciona un establecimiento.'
+                                        : null,
+                                    builder: (field) => Column(
                                       crossAxisAlignment:
-                                          CrossAxisAlignment.start,
+                                          CrossAxisAlignment.stretch,
                                       children: [
-                                        Icon(
-                                          Icons.location_on_rounded,
-                                          size: 17,
-                                          color: SkyPalette.of(context).primary,
-                                        ),
-                                        const SizedBox(width: 5),
-                                        Expanded(
-                                          child: Text(
-                                            establecimientos
-                                                .firstWhere(
-                                                  (establecimiento) =>
-                                                      establecimiento.id ==
-                                                      _establecimientoId,
-                                                )
-                                                .direccion,
-                                            style: TextStyle(
-                                              color: SkyPalette.of(context)
-                                                  .muted,
-                                              fontSize: 12.5,
+                                        Material(
+                                          color: Colors.transparent,
+                                          child: ListTile(
+                                            key: const Key(
+                                              'elegir-establecimiento',
                                             ),
+                                            contentPadding: EdgeInsets.zero,
+                                            leading: const Icon(
+                                              Icons.storefront_outlined,
+                                            ),
+                                            title: Text(
+                                              _seleccion?.nombre ??
+                                                  'Buscar establecimiento',
+                                            ),
+                                            subtitle: Text(
+                                              _seleccion?.direccion ?? 'Busca por nombre y comprueba la dirección',
+                                            ),
+                                            trailing: const Icon(
+                                              Icons.search_rounded,
+                                            ),
+                                            onTap: _guardando
+                                                ? null
+                                                : _elegirEstablecimiento,
                                           ),
                                         ),
+                                        if (field.hasError)
+                                          Text(
+                                            field.errorText!,
+                                            style: TextStyle(
+                                              color: Theme.of(context)
+                                                  .colorScheme
+                                                  .error,
+                                            ),
+                                          ),
                                       ],
                                     ),
-                                  ],
+                                  ),
                                   const SizedBox(height: 18),
                                   DropdownButtonFormField<String>(
+                                    isExpanded: true,
                                     initialValue: _tipo,
                                     decoration: const InputDecoration(
                                       labelText: 'Tipo de solicitud',
@@ -369,10 +368,19 @@ class _NuevaSolicitudScreenState extends State<NuevaSolicitudScreen> {
                                     ),
                                     items: SolicitudEstablecimientoModel
                                         .tiposPermitidos
+                                        .where(
+                                          (tipo) =>
+                                              tipo !=
+                                              SolicitudEstablecimientoModel
+                                                  .tipoRegistro,
+                                        )
                                         .map((tipo) {
                                           return DropdownMenuItem<String>(
                                             value: tipo,
-                                            child: Text(_etiquetaTipo(tipo)),
+                                            child: Text(
+                                              _etiquetaTipo(tipo),
+                                              overflow: TextOverflow.ellipsis,
+                                            ),
                                           );
                                         })
                                         .toList(),
