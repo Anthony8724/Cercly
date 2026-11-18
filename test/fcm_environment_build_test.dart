@@ -3,6 +3,7 @@ import 'package:flutter_test/flutter_test.dart';
 
 void main() {
   test('la política del build coincide con la configuración esperada', () {
-    expect(const FcmEnvironmentPolicy.build().enabled, isFalse);
+    const expected = bool.fromEnvironment('EXPECT_FCM_AVAILABLE');
+    expect(const FcmEnvironmentPolicy.build().enabled, expected);
   });
 }

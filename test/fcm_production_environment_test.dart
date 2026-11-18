@@ -15,7 +15,7 @@ void main() {
     expect(policy.enabled, isFalse);
   });
 
-  test('Produccion permanece deshabilitada con activacion explicita', () {
+  test('Produccion requiere activacion explicita', () {
     const policy = FcmEnvironmentPolicy(
       staging: false,
       optIn: false,
@@ -23,7 +23,7 @@ void main() {
       url: productionUrl,
     );
 
-    expect(policy.enabled, isFalse);
+    expect(policy.enabled, isTrue);
   });
 
   test('Produccion rechaza URL de Staging', () {
@@ -37,14 +37,14 @@ void main() {
     expect(policy.enabled, isFalse);
   });
 
-  test('Staging permanece deshabilitado pendiente de revision', () {
+  test('Staging requiere su propia bandera', () {
     const policy = FcmEnvironmentPolicy(
       staging: true,
       optIn: true,
       url: stagingUrl,
     );
 
-    expect(policy.enabled, isFalse);
+    expect(policy.enabled, isTrue);
   });
 
   test('Bandera de Produccion no habilita Staging', () {

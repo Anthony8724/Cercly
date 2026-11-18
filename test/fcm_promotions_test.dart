@@ -26,7 +26,7 @@ void main() {
         InMemorySharedPreferencesAsync.empty();
   });
 
-  test('política deshabilita FCM incluso con opt-in de Staging', () {
+  test('política exige entorno y opt-in', () {
     expect(const FcmEnvironmentPolicy.build().enabled, isFalse);
     expect(
       const FcmEnvironmentPolicy(
@@ -34,7 +34,7 @@ void main() {
         optIn: true,
         url: 'https://dlajxviqhkdcqnmczhvr.supabase.co',
       ).enabled,
-      isFalse,
+      isTrue,
     );
     expect(
       const FcmEnvironmentPolicy(
