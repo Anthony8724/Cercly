@@ -173,7 +173,8 @@ def main():
             '20261125213337_monetizacion_planes_derechos.sql',
             '20261125213338_monetizacion_operaciones_locales.sql',
         )]
-        posteriores = forward + [ugc] + comerciales
+        play = ROOT / 'supabase/migrations/20261125214746_monetizacion_play_verificacion_local.sql'
+        posteriores = forward + [ugc] + comerciales + [play]
         if any(not p.is_file() for p in pending + posteriores):
             raise RuntimeError('Falta una migración revisada del manifiesto')
         if any(p.name > pending_names[-1] and p not in posteriores for p in migrations):
@@ -413,6 +414,19 @@ select jsonb_build_object(
             if before_suites != sql('data-after-commercial-tests', integrity_query):
                 raise RuntimeError('La suite comercial modificó datos fuera de rollback')
             probar_compras_concurrentes(sql)
+            antes_play = sql('data-before-play', integrity_query)
+            sql(play.stem, play.read_text())
+            if antes_play != sql('data-after-play-migration', integrity_query):
+                raise RuntimeError('La migración Play modificó datos preexistentes de Auth/public')
+            play_tests = subprocess.run(
+                ['node', '--test', 'scripts/test_play_billing_local.mjs'], cwd=ROOT,
+                env={**env, 'CERCLY_SQL_TEST_CONTAINER': name},
+                stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=180,
+            )
+            (logs / 'play-billing-local.log').write_bytes(play_tests.stdout)
+            print(play_tests.stdout.decode(), end='', flush=True)
+            if play_tests.returncode:
+                raise RuntimeError(f'Fallaron las pruebas Play simuladas; consultar {logs}')
         print('Todas las suites SQL aprobaron.', flush=True)
     finally:
         if args.restored_verification and 'source_before' in locals() and source_before:
