@@ -169,12 +169,17 @@ def main():
         # Las nuevas guardas cambian deliberadamente el contrato de publicación.
         # Probar primero la base completa y después migrar/probar el contrato UGC.
         ugc = ROOT / 'supabase/migrations/20261120034446_controles_ugc_cercly.sql'
-        if any(not p.is_file() for p in pending + forward):
+        comerciales = [ROOT / 'supabase/migrations' / nombre for nombre in (
+            '20261125213337_monetizacion_planes_derechos.sql',
+            '20261125213338_monetizacion_operaciones_locales.sql',
+        )]
+        posteriores = forward + [ugc] + comerciales
+        if any(not p.is_file() for p in pending + posteriores):
             raise RuntimeError('Falta una migración revisada del manifiesto')
-        if any(p.name > pending_names[-1] and p not in forward + [ugc] for p in migrations):
+        if any(p.name > pending_names[-1] and p not in posteriores for p in migrations):
             raise RuntimeError('Hay migraciones posteriores: revisar el alcance del arnés')
         for path in migrations:
-            if path not in pending + forward + [ugc] and not args.restored_verification:
+            if path not in pending + posteriores and not args.restored_verification:
                 sql(path.stem, path.read_text())
         if args.diagnose_auth:
             catalog_audit = (ROOT / 'scripts/sql/auth_catalog_audit.sql').read_text()
@@ -375,8 +380,8 @@ select jsonb_build_object(
 """
         audits_before_suites = sql('audits-before-suites', audit_integrity_query)
         for path in sorted((ROOT / 'supabase/tests').glob('*test.sql')):
-            if path.name == 'ugc_play_test.sql':
-                continue  # Se ejecuta íntegra, tras aplicar la migración UGC.
+            if path.name in ('ugc_play_test.sql', 'monetizacion_planes_test.sql'):
+                continue  # Se ejecutan tras sus respectivas migraciones.
             if args.restored_verification and path.name not in (
                     'auth_access_test.sql', 'security_access_test.sql',
                     'profile_recovery_test.sql', 'auth_final_permissions_test.sql',
@@ -399,6 +404,15 @@ select jsonb_build_object(
                 tap=True, user='supabase_admin')
             if before_suites != sql('data-after-ugc-tests', integrity_query):
                 raise RuntimeError('UGC modificó datos fuera de rollback')
+            for path in comerciales:
+                sql(path.stem, path.read_text())
+            if before_suites != sql('data-after-commercial-migrations', integrity_query):
+                raise RuntimeError('Monetización modificó datos preexistentes de Auth/public')
+            path = ROOT / 'supabase/tests/monetizacion_planes_test.sql'
+            sql(path.stem, path.read_text(), tap=True, user='supabase_admin')
+            if before_suites != sql('data-after-commercial-tests', integrity_query):
+                raise RuntimeError('La suite comercial modificó datos fuera de rollback')
+            probar_compras_concurrentes(sql)
         print('Todas las suites SQL aprobaron.', flush=True)
     finally:
         if args.restored_verification and 'source_before' in locals() and source_before:
@@ -414,6 +428,70 @@ select jsonb_build_object(
             result = command(['stop', '--time', '5', name])
             if result.returncode:
                 print(f'No se pudo detener el contenedor local {name}', flush=True)
+
+
+def probar_compras_concurrentes(sql):
+    usuario = 'a5100000-0000-4000-8000-000000000001'
+    comercio = 'a5200000-0000-4000-8000-000000000001'
+    solicitud = 'a5300000-0000-4000-8000-000000000001'
+    fixture = sql('commercial-race-fixture', f"""
+insert into auth.users (id,email,raw_user_meta_data)
+values ('{usuario}','race@planes.cercly.test','{{}}');
+insert into auth.sessions (id,user_id,created_at) values ('{usuario}','{usuario}',now());
+insert into public.establecimientos
+  (id,propietario_id,categoria_id,nombre,direccion,latitud,longitud,estado,publicable)
+values ('{comercio}','{usuario}',(select id from public.categorias order by id limit 1),
+  'Comercio de concurrencia','Dirección de prueba',0,0,'aprobado',true);
+select cercly_comercial_privado.fijar_autorizacion('{usuario}','{comercio}',true);
+begin;
+set local role authenticated;
+select set_config('request.jwt.claim.sub','{usuario}',true);
+select set_config('request.jwt.claims','{{"sub":"{usuario}","session_id":"{usuario}"}}',true);
+select public.monetizacion_crear_intencion('{comercio}','impulso','{solicitud}');
+commit;
+""", user='supabase_admin')
+    intencion = re.findall(r'^[0-9a-f-]{36}$', fixture, re.M)[-1]
+
+    def esperar_estado(nombre, evento):
+        limite = time.monotonic() + 3
+        while time.monotonic() < limite:
+            activo = sql('commercial-race-lock-' + nombre, f"""
+select exists(select 1 from pg_stat_activity
+  where application_name = '{nombre}' and wait_event = '{evento}');
+""")
+            if activo.strip() == 't':
+                return
+            time.sleep(0.05)
+        raise RuntimeError(f'No se observó la espera de concurrencia para {nombre}')
+
+    def comprar(nombre, espera):
+        return sql(nombre, f"""
+begin;
+set local application_name = '{nombre}';
+select cercly_comercial_privado.registrar_resultado_compra(
+  '{intencion}','simulado','{nombre}','aprobada',400,'USD');
+{espera}
+commit;
+""")
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        primera = pool.submit(comprar, 'commercial-race-a', 'select pg_sleep(5);')
+        esperar_estado('commercial-race-a', 'PgSleep')
+        segunda = pool.submit(comprar, 'commercial-race-b', '')
+        esperar_estado('commercial-race-b', 'advisory')
+        if ('aplicada' not in primera.result().splitlines()
+                or 'incompatible' not in segunda.result().splitlines()):
+            raise RuntimeError('No se produjeron los resultados concurrentes esperados')
+
+    resultado = sql('commercial-race-result', f"""
+select
+  (select count(*) from cercly_comercial_privado.derechos where establecimiento_id = '{comercio}'),
+  (select count(*) from cercly_comercial_privado.compras where intencion_id = '{intencion}' and estado = 'aplicada'),
+  (select count(*) from cercly_comercial_privado.compras where intencion_id = '{intencion}' and estado = 'incompatible');
+""")
+    if resultado.strip() != '1|1|1':
+        raise RuntimeError('La carrera no conservó un derecho, una compra aplicada y una incompatible')
+    print('Compras concurrentes: espera advisory observada, 1 derecho, 1 aplicada, 1 incompatible: PASS', flush=True)
 
 
 if __name__ == '__main__':
