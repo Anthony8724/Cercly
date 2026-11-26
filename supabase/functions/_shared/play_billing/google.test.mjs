@@ -172,3 +172,28 @@ test('Una compra real ajena al contexto de licencia nunca alcanza adjudicación 
   await servicio.recibirCompra('sintetico',{intencion:ids(1),token});
   assert.deepEqual(await servicio.procesarUno(),['respuesta_no_admitida','revision']);
 });
+import { esEntornoPlayAislado } from './entorno_licencia.mjs';
+
+test('La función de licencia exige despliegue, Auth y base de datos del mismo proyecto aislado', () => {
+  const ref = 'abcdefghijklmnopqrst';
+  const api = new URL(`https://${ref}.supabase.co`);
+  const dbUrl = new URL(`postgres://cercly_play_license_login:ficticia@db.${ref}.supabase.co:5432/postgres`);
+  const entorno = { api, desplegado: api.origin, ref, dbUrl };
+  assert.equal(esEntornoPlayAislado(entorno), true);
+  for (const protegido of ['aimubazregckmjchnszf', 'dlajxviqhkdcqnmczhvr']) {
+    const externo = new URL(`https://${protegido}.supabase.co`);
+    assert.equal(esEntornoPlayAislado({ ...entorno, desplegado: externo.origin }), false);
+    assert.equal(esEntornoPlayAislado({
+      api: externo, desplegado: externo.origin, ref: protegido,
+      dbUrl: new URL(`postgres://cercly_play_license_login:ficticia@db.${protegido}.supabase.co:5432/postgres`),
+    }), false);
+  }
+  for (const url of [
+    dbUrl.href.replace(ref, 'aimubazregckmjchnszf'),
+    dbUrl.href.replace(':5432', ':6543'),
+    dbUrl.href.replace('cercly_play_license_login', 'postgres'),
+    dbUrl.href + '?sslmode=disable',
+  ]) {
+    assert.equal(esEntornoPlayAislado({ ...entorno, dbUrl: new URL(url) }), false);
+  }
+});

@@ -1,6 +1,7 @@
 package com.cercly.cercly.billing
 
 import android.app.Activity
+import com.cercly.cercly.BuildConfig
 import com.android.billingclient.api.BillingClient
 import com.android.billingclient.api.BillingClientStateListener
 import com.android.billingclient.api.BillingFlowParams
@@ -32,7 +33,8 @@ internal class BillingQaBridge {
     private var sink: EventChannel.EventSink? = null
 
     fun connect(activity: Activity, messenger: BinaryMessenger) {
-        val autorizado = CONEXION_OFICIAL_APROBADA && activity.packageName == PAQUETE
+        val autorizado = CONEXION_OFICIAL_APROBADA && BuildConfig.BILLING_LICENSE_QA &&
+            activity.packageName == PAQUETE
         eventos = EventChannel(messenger, "cercly/billing/eventos").also {
             it.setStreamHandler(object : EventChannel.StreamHandler {
                 override fun onListen(arguments: Any?, stream: EventChannel.EventSink) { sink = stream }

@@ -18,6 +18,9 @@ val firebaseDemoRelease = "CERCLY_DEMO_RELEASE=true" in firebaseBuildDefines
 val isLocalAndroidQa = "CERCLY_ANDROID_LOCAL_QA=true" in firebaseBuildDefines
 val isLocalProximityQa = "CERCLY_ANDROID_PROXIMITY_QA=true" in firebaseBuildDefines
 val isLocalBillingQa = "CERCLY_ANDROID_BILLING_QA=true" in firebaseBuildDefines
+val isBillingLicenseQa = "CERCLY_ANDROID_BILLING_LICENSE_QA=true" in firebaseBuildDefines
+val isBillingLicenseRelease = "CERCLY_ANDROID_BILLING_LICENSE_RELEASE=true" in firebaseBuildDefines
+val hasBillingQa = isLocalBillingQa || isBillingLicenseQa
 if (isLocalBillingQa && (!isLocalAndroidQa || isLocalProximityQa ||
         "CERCLY_OWNER_LOCAL_SIMULATION=true" in firebaseBuildDefines ||
         "CERCLY_DIFUSION_PATROCINADA=true" in firebaseBuildDefines)) {
@@ -29,7 +32,7 @@ if (isLocalProximityQa && !isLocalAndroidQa) {
 
 // Firebase is configured only for registered Production/Staging application IDs.
 // UI Evaluation and Demo deliberately remain Firebase-free.
-if (!firebaseUiEvaluation && !firebaseDemoRelease && !isLocalAndroidQa) {
+if (!firebaseUiEvaluation && !firebaseDemoRelease && !isLocalAndroidQa && !isBillingLicenseQa) {
     apply(plugin = "com.google.gms.google-services")
 }
 
@@ -56,14 +59,7 @@ android {
         versionName = flutter.versionName
     }
 
-    val dartDefineEntries: List<String> = (project.findProperty("dart-defines") as? String)
-        .orEmpty()
-        .split(",")
-        .mapNotNull { entry: String ->
-            runCatching<String> {
-                String(Base64.getDecoder().decode(entry))
-            }.getOrNull()
-        }
+    val dartDefineEntries = firebaseBuildDefines
     val isUiEvaluation = "CERCLY_UI_EVALUATION=true" in dartDefineEntries
     val isDemoRelease = "CERCLY_DEMO_RELEASE=true" in dartDefineEntries
     val isPrivateProximity = "CERCLY_PRIVATE_PROXIMITY=true" in dartDefineEntries
@@ -88,6 +84,41 @@ android {
     val configuredPublishableKey = dartDefineEntries
         .firstOrNull { it.startsWith("SUPABASE_PUBLISHABLE_KEY=") }
         ?.substringAfter("=")
+
+    if (isBillingLicenseRelease && !isBillingLicenseQa) {
+        throw GradleException("La variante release de licencia requiere el perfil Billing de licencia.")
+    }
+    if (isBillingLicenseQa) {
+        val clavesRequeridas = listOf(
+            "SUPABASE_URL", "SUPABASE_PUBLISHABLE_KEY", "CERCLY_ANDROID_BILLING_LICENSE_PROJECT_REF",
+            "CERCLY_ANDROID_BILLING_LICENSE_VERSION_CODE",
+        )
+        val clavesDefinidas = dartDefineEntries.map { it.substringBefore("=") }
+        val ref = dartDefineEntries.singleOrNull { it.startsWith("CERCLY_ANDROID_BILLING_LICENSE_PROJECT_REF=") }
+            ?.substringAfter("=").orEmpty()
+        val versionReservada = dartDefineEntries.singleOrNull { it.startsWith("CERCLY_ANDROID_BILLING_LICENSE_VERSION_CODE=") }
+            ?.substringAfter("=")?.toIntOrNull()
+        if (isLocalAndroidQa || isLocalBillingQa || isLocalProximityQa ||
+            isCerclyStaging || isUiEvaluation || isDemoRelease || isPrivateProximity ||
+            "CERCLY_OWNER_LOCAL_SIMULATION=true" in dartDefineEntries ||
+            "CERCLY_DIFUSION_PATROCINADA=true" in dartDefineEntries ||
+            clavesDefinidas.size != clavesDefinidas.toSet().size ||
+            !clavesDefinidas.containsAll(clavesRequeridas) ||
+            !ref.matches(Regex("[a-z0-9]{20}")) ||
+            ref in listOf("aimubazregckmjchnszf", "dlajxviqhkdcqnmczhvr") ||
+            configuredSupabaseUrl != "https://$ref.supabase.co" ||
+            configuredPublishableKey?.matches(Regex("sb_publishable_[A-Za-z0-9_-]+")) != true
+        ) {
+            throw GradleException("Billing de licencia requiere un proyecto Supabase dedicado, Auth aislado y un único valor por parámetro.")
+        }
+        if (versionReservada == null || versionReservada !in 29..2_100_000_000 ||
+            versionReservada != flutter.versionCode
+        ) {
+            throw GradleException("Indica el mismo código reservado en Play y en --build-number, superior a 28.")
+        }
+        sourceSets.getByName(if (isBillingLicenseRelease) "release" else "debug")
+            .manifest.srcFile("src/billingLicenseQa/AndroidManifest.xml")
+    }
 
     if (isLocalAndroidQa) {
         if (isCerclyStaging || isUiEvaluation || isDemoRelease || isPrivateProximity ||
@@ -139,11 +170,12 @@ android {
     ))
     if (!isCerclyStaging) {
         sourceSets.getByName("main").kotlin.srcDir(
-            if (isLocalBillingQa) "src/localBillingQa/kotlin" else "src/noBilling/kotlin",
+            if (hasBillingQa) "src/localBillingQa/kotlin" else "src/noBilling/kotlin",
         )
     }
     defaultConfig {
         buildConfigField("boolean", "PROXIMITY_LOCAL_QA", isLocalProximityQa.toString())
+        buildConfigField("boolean", "BILLING_LICENSE_QA", isBillingLicenseQa.toString())
         buildConfigField("String", "PROXIMITY_URL", if (isLocalProximityQa) configuredSupabaseUrl!!.asBuildConfigString() else "\"\"")
         buildConfigField("String", "PROXIMITY_KEY", if (isLocalProximityQa) configuredPublishableKey!!.asBuildConfigString() else "\"\"")
     }
@@ -182,6 +214,11 @@ android {
             applicationIdSuffix = ".localqa"
             manifestPlaceholders["appLabel"] = "Cercly QA local"
             manifestPlaceholders["authCallbackScheme"] = "com.cercly.cercly.localqa"
+        }
+    } else if (isBillingLicenseQa) {
+        defaultConfig {
+            manifestPlaceholders["appLabel"] = "Cercly · Licencia QA"
+            manifestPlaceholders["authCallbackScheme"] = "com.cercly.cercly.billingqa"
         }
     } else if (isCerclyStaging) {
         defaultConfig {
@@ -256,6 +293,9 @@ androidComponents {
         if (isLocalAndroidQa && variante.buildType != "debug") {
             variante.enable = false
         }
+        if (isBillingLicenseQa && variante.buildType != (if (isBillingLicenseRelease) "release" else "debug")) {
+            variante.enable = false
+        }
     }
 }
 
@@ -271,8 +311,9 @@ flutter {
 }
 
 dependencies {
-    if (isLocalBillingQa) {
-        add("debugImplementation", "com.android.billingclient:billing:9.1.0")
+    if (hasBillingQa) {
+        add(if (isBillingLicenseRelease) "releaseImplementation" else "debugImplementation",
+            "com.android.billingclient:billing:9.1.0")
     }
     testImplementation("junit:junit:4.13.2")
     implementation("com.google.android.gms:play-services-location:21.2.0")

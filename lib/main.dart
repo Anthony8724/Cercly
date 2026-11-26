@@ -6,6 +6,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
+import 'config/billing_license_options.dart';
 import 'config/supabase_options.dart';
 import 'evaluation/cercly_ui_evaluation_app.dart';
 import 'features/auth/screens/auth_gate.dart';
@@ -26,6 +27,10 @@ Future<void> main() async {
   const uiEvaluation = bool.fromEnvironment('CERCLY_UI_EVALUATION');
   const demoRelease = bool.fromEnvironment('CERCLY_DEMO_RELEASE');
   const staging = bool.fromEnvironment('CERCLY_STAGING');
+  if (BillingLicenseOptions.enabled && !BillingLicenseOptions.isValid) {
+    runApp(const ConfiguracionEntornoInvalidaApp());
+    return;
+  }
   if (((_qaProximidad || _qaBilling) && !_qaAndroidLocal) ||
       (_qaBilling &&
           (_qaProximidad ||
@@ -75,6 +80,7 @@ Future<void> main() async {
     authOptions: !kIsWeb && defaultTargetPlatform == TargetPlatform.android
         ? FlutterAuthClientOptions(
             localStorage: SecureSessionStorage(url: SupabaseOptions.url),
+            detectSessionInUri: !BillingLicenseOptions.enabled,
           )
         : const FlutterAuthClientOptions(),
   );
@@ -140,7 +146,9 @@ class _CerclyAppState extends State<CerclyApp> {
           theme: skyTheme(_sky.palette),
           themeAnimationDuration: Duration.zero,
           home: const AuthRecoveryHost(
-            child: _qaAndroidLocal && !_qaProximidad
+            child:
+                BillingLicenseOptions.enabled ||
+                    (_qaAndroidLocal && !_qaProximidad)
                 ? AuthGate()
                 : MonitorProximidadApp(
                     child: _qaProximidad
@@ -165,7 +173,9 @@ class ConfiguracionEntornoInvalidaApp extends StatelessWidget {
           child: Padding(
             padding: EdgeInsets.all(24),
             child: Text(
-              'Esta compilación STAGING requiere la configuración de Supabase Staging.',
+              BillingLicenseOptions.enabled
+                  ? 'Esta compilación requiere el proyecto de licencia de Cercly.'
+                  : 'Esta compilación requiere la configuración de su entorno.',
               textAlign: TextAlign.center,
             ),
           ),

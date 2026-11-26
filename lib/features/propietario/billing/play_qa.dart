@@ -4,17 +4,19 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
+import '../../../config/billing_license_options.dart';
 import '../../../config/supabase_options.dart';
 import '../../../shared/solicitud_comercial.dart';
 import '../services/panel_propietario_repository.dart';
 
 bool get billingQaVisible =>
-    kDebugMode &&
-    !kIsWeb &&
-    defaultTargetPlatform == TargetPlatform.android &&
-    const bool.fromEnvironment('CERCLY_ANDROID_LOCAL_QA') &&
-    const bool.fromEnvironment('CERCLY_ANDROID_BILLING_QA') &&
-    SupabaseOptions.url == 'http://127.0.0.1:54321';
+    BillingLicenseOptions.isValid ||
+    (kDebugMode &&
+        !kIsWeb &&
+        defaultTargetPlatform == TargetPlatform.android &&
+        const bool.fromEnvironment('CERCLY_ANDROID_LOCAL_QA') &&
+        const bool.fromEnvironment('CERCLY_ANDROID_BILLING_QA') &&
+        SupabaseOptions.url == 'http://127.0.0.1:54321');
 
 class PlayOfertaQa {
   const PlayOfertaQa(this.producto, this.precio, this.opcion);

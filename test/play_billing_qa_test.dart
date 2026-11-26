@@ -1,10 +1,53 @@
 import 'dart:async';
 
+import 'package:cercly/config/billing_license_options.dart';
 import 'package:cercly/features/propietario/billing/play_qa.dart';
 import 'package:cercly/features/propietario/billing/play_qa_panel.dart';
 import 'package:cercly/features/propietario/services/panel_propietario_repository.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+
+void probarAislamientoDeLicencia() {
+  test(
+    'Billing de licencia requiere origen HTTPS canónico y clave pública',
+    () {
+      const ref = 'abcdefghijklmnopqrst';
+      bool valida(
+        String url, {
+        String proyecto = ref,
+        String clave = 'sb_publishable_sintetica',
+      }) => BillingLicenseOptions.isDedicatedBackend(
+        ref: proyecto,
+        url: url,
+        publicKey: clave,
+      );
+      expect(valida('https://$ref.supabase.co'), isTrue);
+      for (final url in [
+        'http://$ref.supabase.co',
+        'https://$ref.supabase.co/',
+        'https://$ref.supabase.co:8443',
+        'https://$ref.supabase.co.ejemplo.test',
+        'https://$ref.supabase.co?x=1',
+        'http://127.0.0.1:54321',
+      ]) {
+        expect(valida(url), isFalse, reason: url);
+      }
+      for (final refProtegida in [
+        'aimubazregckmjchnszf',
+        'dlajxviqhkdcqnmczhvr',
+      ]) {
+        expect(
+          valida('https://$refProtegida.supabase.co', proyecto: refProtegida),
+          isFalse,
+        );
+      }
+      expect(
+        valida('https://$ref.supabase.co', clave: 'sb_secret_sintetica'),
+        isFalse,
+      );
+    },
+  );
+}
 
 const oferta = PlayOfertaQa('cercly_impulso_8d', r'$4,00', 'opcion-local');
 const vinculo = PlayVinculoQa(
@@ -113,6 +156,7 @@ class _Servidor implements PlayServidorQa {
 }
 
 void main() {
+  probarAislamientoDeLicencia();
   late _Play play;
   late _Servidor servidor;
   late FlujoPlayQa flujo;

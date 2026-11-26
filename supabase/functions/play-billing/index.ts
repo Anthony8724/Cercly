@@ -4,6 +4,7 @@ import { crearAccesoGoogle, crearVerificadorPubSub } from '../_shared/play_billi
 import { crearServicioComprasPlay } from '../_shared/play_billing/servicio.mjs';
 import { crearPersistenciaPlay } from '../_shared/play_billing/persistencia.mjs';
 import { crearManejadorPlay } from '../_shared/play_billing/http.mjs';
+import { esEntornoPlayAislado } from '../_shared/play_billing/entorno_licencia.mjs';
 
 // Requiere una revisión y autorización posterior, además de secretos válidos.
 const conexionOficialAprobada: boolean = false;
@@ -20,13 +21,11 @@ async function configurar() {
   const suscripcion = env('CERCLY_PLAY_PUBSUB_SUBSCRIPTION');
   const dbUrl = new URL(env('CERCLY_PLAY_WORKER_DB_URL'));
   const clave = Buffer.from(env('CERCLY_PLAY_CUSTODIA_BASE64'), 'base64');
-  if (api.protocol !== 'https:' || api.pathname !== '/' || api.search || api.hash || api.username || api.password ||
-      ['aimubazregckmjchnszf.supabase.co','dlajxviqhkdcqnmczhvr.supabase.co'].includes(api.hostname) ||
+  if (!esEntornoPlayAislado({ api, desplegado: env('SUPABASE_URL'), ref: env('CERCLY_PLAY_LICENSE_PROJECT_REF'), dbUrl }) ||
       !clavePublica.startsWith('sb_publishable_') || ![...testers].every(x => uuid.test(x)) || testers.size > 25 ||
       secretoTrabajador.length < 32 || secretoTrabajador.length > 256 ||
       !/^projects\/[a-z0-9-]+\/subscriptions\/[a-zA-Z0-9._~-]+$/.test(suscripcion) ||
-      !['postgres:', 'postgresql:'].includes(dbUrl.protocol) || dbUrl.search || dbUrl.hash ||
-      decodeURIComponent(dbUrl.username) !== 'cercly_play_license_login' || !dbUrl.password || clave.length !== 32) {
+      clave.length !== 32) {
     return deshabilitado;
   }
   const verificarSesion = async (token: string) => {
