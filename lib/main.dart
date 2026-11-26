@@ -16,11 +16,26 @@ import 'shared/ui/environment_banner.dart';
 import 'sky/sky_controller.dart';
 import 'sky/sky_theme.dart';
 
+const _qaAndroidLocal = bool.fromEnvironment('CERCLY_ANDROID_LOCAL_QA');
+
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
 
   const uiEvaluation = bool.fromEnvironment('CERCLY_UI_EVALUATION');
   const demoRelease = bool.fromEnvironment('CERCLY_DEMO_RELEASE');
+  const staging = bool.fromEnvironment('CERCLY_STAGING');
+  if (_qaAndroidLocal &&
+      (!kDebugMode ||
+          kIsWeb ||
+          defaultTargetPlatform != TargetPlatform.android ||
+          uiEvaluation ||
+          demoRelease ||
+          staging ||
+          SupabaseOptions.url != 'http://127.0.0.1:54321' ||
+          !SupabaseOptions.publishableKey.startsWith('sb_publishable_'))) {
+    runApp(const ConfiguracionEntornoInvalidaApp());
+    return;
+  }
   if (demoRelease && !uiEvaluation) {
     runApp(const EvaluationConfigurationRejectedApp());
     return;
@@ -40,8 +55,7 @@ Future<void> main() async {
     return;
   }
 
-  const isStagingBuild = bool.fromEnvironment('CERCLY_STAGING');
-  if (isStagingBuild &&
+  if (staging &&
       Uri.tryParse(SupabaseOptions.url)?.host !=
           'dlajxviqhkdcqnmczhvr.supabase.co') {
     runApp(const ConfiguracionEntornoInvalidaApp());
@@ -119,9 +133,11 @@ class _CerclyAppState extends State<CerclyApp> {
           theme: skyTheme(_sky.palette),
           themeAnimationDuration: Duration.zero,
           home: const AuthRecoveryHost(
-            child: MonitorProximidadApp(
-              child: BienvenidaPermisos(child: AuthGate()),
-            ),
+            child: _qaAndroidLocal
+                ? AuthGate()
+                : MonitorProximidadApp(
+                    child: BienvenidaPermisos(child: AuthGate()),
+                  ),
           ),
         ),
       ),

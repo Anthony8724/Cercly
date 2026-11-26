@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { randomBytes, randomUUID } from 'node:crypto';
-import { readFileSync } from 'node:fs';
+import { readFileSync, writeFileSync } from 'node:fs';
 import { setTimeout as esperar } from 'node:timers/promises';
 import { crearPersistenciaPlay } from '../supabase/functions/_shared/play_billing/persistencia.mjs';
 import { crearServicioComprasPlay } from '../supabase/functions/_shared/play_billing/servicio.mjs';
@@ -11,10 +11,15 @@ import { valor } from './test_helpers/play_billing_db.mjs';
 
 const api = 'http://127.0.0.1:54321';
 const contenedor = 'supabase_db_cercly_b6_aislado';
-const archivo = process.argv[2];
+const [archivo, modo, ficha] = process.argv.slice(2);
+assert(modo === undefined || ['--preparar-android','--confirmar-android','--estado-android'].includes(modo),
+  'Modo de ensayo desconocido');
+assert(modo === undefined || ficha, 'Indica el archivo privado de la prueba Android');
 assert(archivo, 'Indica la salida JSON local de supabase start o status');
-const config = readFileSync(archivo,'utf8').split('\n')
-  .filter(linea => linea.startsWith('{"DB_URL"')).map(JSON.parse).at(-1);
+const salida = readFileSync(archivo,'utf8').trim();
+const config = salida.startsWith('{')
+  ? JSON.parse(salida)
+  : salida.split('\n').filter(linea => linea.startsWith('{"DB_URL"')).map(JSON.parse).at(-1);
 assert(config?.API_URL === api &&
   config.DB_URL === 'postgresql://postgres:postgres@127.0.0.1:54322/postgres',
   'Solo se permite la configuración de la instancia local desechable');
@@ -51,31 +56,108 @@ async function http(ruta, {token, admin = false, metodo = 'GET', datos, binario,
   return texto ? JSON.parse(texto) : null;
 }
 
+function iniciarSesion({email,password}) {
+  assert(email.endsWith('@bloque6.cercly.test'), 'Se requiere una cuenta sintética de Cercly');
+  return http('/auth/v1/token?grant_type=password',{metodo:'POST',datos:{email,password}});
+}
+
 async function cuenta(nombre) {
   const email = randomUUID() + '@bloque6.cercly.test';
   const password = randomBytes(20).toString('hex');
   const usuario = await http('/auth/v1/admin/users',{admin:true,metodo:'POST',
     datos:{email,password,email_confirm:true,user_metadata:{nombre}}});
-  const iniciar = () => http('/auth/v1/token?grant_type=password',{metodo:'POST',datos:{email,password}});
-  return { ...await iniciar(), id: usuario.id, iniciar };
+  const credenciales = {email,password};
+  const iniciar = () => iniciarSesion(credenciales);
+  return { ...await iniciar(), id: usuario.id, iniciar, credenciales };
 }
 
 const rpc = (nombre,cuenta,datos) => http('/rest/v1/rpc/' + nombre,
   {token:cuenta?.access_token,metodo:'POST',datos});
 const pass = (etapa) => console.log('PASS · ' + etapa);
+async function confirmarCompra(dueno,intencion) {
+  const play = crearPlaySimulado();
+  const token = 'synthetic-' + randomUUID();
+  play.fijarCompra(token,{
+    testPurchaseContext:{fopType:'TEST'},
+    purchaseStateContext:{purchaseState:'PURCHASED'},
+    obfuscatedExternalAccountId:intencion.cuenta_opaca,
+    obfuscatedExternalProfileId:intencion.contexto_opaco,
+    productLineItem:[{productId:intencion.producto,
+      productOfferDetails:{quantity:1,consumptionState:'CONSUMPTION_STATE_YET_TO_BE_CONSUMED'}}],
+  });
+  const servicio = crearServicioComprasPlay({
+    play, claveCustodia:randomBytes(32),
+    db:crearPersistenciaPlay(async (nombre,args) => {
+      assert(/^play_[a-z_]+$/.test(nombre));
+      return JSON.parse(sql(`select to_jsonb(cercly_comercial_privado.${nombre}(${args.map(valor).join(',')}));`));
+    }),
+    verificarSesion:async (jwt)=>{
+      const perfil = await http('/auth/v1/user',{token:jwt});
+      const claims = JSON.parse(Buffer.from(jwt.split('.')[1],'base64url'));
+      return {usuario:perfil.id,sesion:claims.session_id};
+    },
+  });
+  await servicio.recibirCompra(dueno.access_token,{intencion:intencion.intencion_id,token});
+  assert.equal(await servicio.procesarUno(),'aplicada');
+  assert.equal(await servicio.procesarUno(),'consumida');
+}
+
+
+if (modo === '--confirmar-android' || modo === '--estado-android') {
+  const datos = JSON.parse(readFileSync(ficha,'utf8'));
+  const titular = await iniciarSesion(datos.titular);
+  const {negocio} = datos;
+  const resumen = () => rpc('monetizacion_panel_resumen',titular,{p_establecimiento:negocio});
+  if (modo === '--confirmar-android') {
+    const solicitud = sql(`
+select i.solicitud_id from cercly_comercial_privado.intenciones i
+join cercly_comercial_privado.play_intenciones e on e.intencion_id = i.id
+where i.comprador_id=${valor(titular.user.id)} and i.establecimiento_id=${valor(negocio)}
+and i.codigo_plan='premium' and i.estado='pendiente' and i.vence_en>now()
+order by i.creada_en desc limit 1;
+`);
+    assert(solicitud, 'Prepara una intención Premium desde el panel antes de confirmar');
+    const intencion = await rpc('monetizacion_play_preparar',titular,
+      {p_establecimiento:negocio,p_plan:'premium',p_solicitud:solicitud});
+    await confirmarCompra(titular,intencion);
+    assert.equal((await resumen()).derecho_activo?.disponibles,9);
+    pass('Intención del panel confirmada con el adaptador Play simulado');
+  } else {
+    const estado = await resumen();
+    const historial = await rpc('patrocinio_historial',titular,{p_establecimiento:negocio});
+    const metricas = await rpc('patrocinio_estadisticas',titular,{p_establecimiento:negocio});
+    const publicas = await rpc('patrocinio_catalogo',null,
+      {p_superficie:'promociones',p_ciudad:'Tulcán',p_busqueda:datos.marca});
+    const inicio = await rpc('patrocinio_catalogo',null,
+      {p_superficie:'inicio',p_ciudad:'Tulcán',p_busqueda:datos.marca});
+    const organica = await http('/rest/v1/promociones?select=id&id=eq.'+encodeURIComponent(datos.oferta));
+    console.log(JSON.stringify({
+      plan:estado.derecho_activo?.plan ?? null,
+      cupos:estado.derecho_activo?.disponibles ?? null,
+      consumidos:estado.derecho_activo?.consumidos ?? null,
+      campañas:historial.map(({estado})=>estado),
+      impresiones:metricas.impresiones ?? null, aperturas:metricas.aperturas ?? null,
+      patrocinadas:publicas.length, inicio:inicio.length, organica:organica.length===1,
+    },null,2));
+  }
+  process.exit(0);
+}
+
 const marca = randomUUID();
 const dueno = await cuenta('Titular sintético');
-const admin = await cuenta('Moderación sintética');
+const admin = modo === '--preparar-android' ? dueno : await cuenta('Moderación sintética');
 const lector = await cuenta('Lector sintético');
-const ajeno = await cuenta('Otro titular sintético');
+const ajeno = modo === '--preparar-android' ? null : await cuenta('Otro titular sintético');
 const negocio = randomUUID();
-const ofertas = Array.from({length:4},()=>randomUUID());
+const ofertas = Array.from({length:modo === '--preparar-android' ? 1 : 4},()=>randomUUID());
 const nombreOferta = (i) => 'Oferta ' + marca + ' ' + i;
+const nombreNegocio = modo === '--preparar-android'
+  ? 'Comercio QA ' + marca.slice(0,8) : 'Comercio sintético';
 sql(`
 update public.usuarios set rol='administrador' where id=${valor(admin.id)};
 insert into public.establecimientos(id,propietario_id,categoria_id,nombre,direccion,latitud,longitud,estado,publicable,ciudad,provincia)
 values (${valor(negocio)},${valor(dueno.id)},(select id from public.categorias order by id limit 1),
-'Comercio sintético','Dirección sintética',0,0,'aprobado',true,'Tulcán','Carchi');
+${valor(nombreNegocio)},'Dirección sintética',0,0,'aprobado',true,'Tulcán','Carchi');
 select cercly_comercial_privado.fijar_autorizacion(${valor(dueno.id)},${valor(negocio)},true);
 `);
 const caps = await rpc('mis_capacidades',dueno,{});
@@ -86,43 +168,10 @@ const normas = await rpc('ugc_normas_publicacion',dueno,{});
 await rpc('ugc_aceptar_normas',dueno,{p_version:normas.version,p_huella:normas.huella});
 pass('Auth real, sesiones distintas y capacidades de usuario, propietario y administración');
 
-const planes = await rpc('monetizacion_planes',dueno,{});
-assert.equal(planes.length,3);
-const intencion = await rpc('monetizacion_play_preparar',dueno,
-  {p_establecimiento:negocio,p_plan:'premium',p_solicitud:randomUUID()});
-const play = crearPlaySimulado();
-const token = 'synthetic-' + randomUUID();
-play.fijarCompra(token,{
-  testPurchaseContext:{fopType:'TEST'},
-  purchaseStateContext:{purchaseState:'PURCHASED'},
-  obfuscatedExternalAccountId:intencion.cuenta_opaca,
-  obfuscatedExternalProfileId:intencion.contexto_opaco,
-  productLineItem:[{productId:intencion.producto,
-    productOfferDetails:{quantity:1,consumptionState:'CONSUMPTION_STATE_YET_TO_BE_CONSUMED'}}],
-});
-const servicio = crearServicioComprasPlay({
-  play, claveCustodia:randomBytes(32),
-  db:crearPersistenciaPlay(async (nombre,args) => {
-    assert(/^play_[a-z_]+$/.test(nombre));
-    return JSON.parse(sql(`select to_jsonb(cercly_comercial_privado.${nombre}(${args.map(valor).join(',')}));`));
-  }),
-  verificarSesion:async (jwt)=>{
-    const perfil = await http('/auth/v1/user',{token:jwt});
-    const claims = JSON.parse(Buffer.from(jwt.split('.')[1],'base64url'));
-    return {usuario:perfil.id,sesion:claims.session_id};
-  },
-});
-await servicio.recibirCompra(dueno.access_token,{intencion:intencion.intencion_id,token});
-assert.equal(await servicio.procesarUno(),'aplicada');
-assert.equal(await servicio.procesarUno(),'consumida');
-const resumen = () => rpc('monetizacion_panel_resumen',dueno,{p_establecimiento:negocio});
-assert.equal((await resumen()).derecho_activo.disponibles,9);
-pass('Intención HTTP, compra Play simulada y derecho Premium confirmado');
-
 const rutaImagen = dueno.id + '/' + negocio + '/' + ofertas[0] + '.png';
 await http('/storage/v1/object/promociones-imagenes/' + rutaImagen, {
   token:dueno.access_token,metodo:'POST',
-  binario:Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jNfoAAAAASUVORK5CYII=','base64'),
+  binario:Buffer.from('iVBORw0KGgoAAAANSUhEUgAAACAAAAAQCAIAAAD4YuoOAAAAIklEQVR4nGNQzphKEkpYd4wkxDBqwagFoxaMWjBqwVCwAABzTvQfzEQZYwAAAABJRU5ErkJggg==','base64'),
 });
 for (let i=0;i<ofertas.length;i++) {
   await http('/rest/v1/promociones',{
@@ -133,6 +182,25 @@ for (let i=0;i<ofertas.length;i++) {
       ...(i===0 ? {imagen_ruta_storage:rutaImagen} : {})},
   });
 }
+
+if (modo === '--preparar-android') {
+  writeFileSync(ficha,JSON.stringify({
+    titular:dueno.credenciales, lector:lector.credenciales, negocio,
+    nombreNegocio, oferta:ofertas[0], titulo:nombreOferta(0), marca,
+  },null,2),{flag:'wx',mode:0o600});
+  console.log('Fixture Android escrito en el archivo privado indicado.');
+  process.exit(0);
+}
+
+const planes = await rpc('monetizacion_planes',dueno,{});
+assert.equal(planes.length,3);
+const intencion = await rpc('monetizacion_play_preparar',dueno,
+  {p_establecimiento:negocio,p_plan:'premium',p_solicitud:randomUUID()});
+await confirmarCompra(dueno,intencion);
+const resumen = () => rpc('monetizacion_panel_resumen',dueno,{p_establecimiento:negocio});
+assert.equal((await resumen()).derecho_activo.disponibles,9);
+pass('Intención HTTP, compra Play simulada y derecho Premium confirmado');
+
 const reservar = (indice) => rpc('monetizacion_reservar_promocion',dueno,
   {p_establecimiento:negocio,p_promocion:ofertas[indice],p_solicitud:randomUUID()});
 async function decidir(id,accion) {

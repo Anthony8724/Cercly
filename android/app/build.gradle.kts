@@ -15,10 +15,11 @@ val firebaseBuildDefines = (project.findProperty("dart-defines") as? String)
     }
 val firebaseUiEvaluation = "CERCLY_UI_EVALUATION=true" in firebaseBuildDefines
 val firebaseDemoRelease = "CERCLY_DEMO_RELEASE=true" in firebaseBuildDefines
+val isLocalAndroidQa = "CERCLY_ANDROID_LOCAL_QA=true" in firebaseBuildDefines
 
 // Firebase is configured only for registered Production/Staging application IDs.
 // UI Evaluation and Demo deliberately remain Firebase-free.
-if (!firebaseUiEvaluation && !firebaseDemoRelease) {
+if (!firebaseUiEvaluation && !firebaseDemoRelease && !isLocalAndroidQa) {
     apply(plugin = "com.google.gms.google-services")
 }
 
@@ -76,6 +77,19 @@ android {
     val configuredPublishableKey = dartDefineEntries
         .firstOrNull { it.startsWith("SUPABASE_PUBLISHABLE_KEY=") }
         ?.substringAfter("=")
+
+    if (isLocalAndroidQa) {
+        if (isCerclyStaging || isUiEvaluation || isDemoRelease || isPrivateProximity ||
+            configuredSupabaseUrl != "http://127.0.0.1:54321" ||
+            configuredPublishableKey?.startsWith("sb_publishable_") != true
+        ) {
+            throw GradleException("QA Android requiere Supabase local por loopback y una clave publicable.")
+        }
+        sourceSets.getByName("debug").apply {
+            manifest.srcFile("src/localQa/AndroidManifest.xml")
+            res.srcDir("src/localQa/res")
+        }
+    }
 
     fun String.asBuildConfigString(): String =
         "\"${replace("\\", "\\\\").replace("\"", "\\\"")}\""
@@ -142,7 +156,13 @@ android {
             "CERCLY_DEMO_RELEASE requiere CERCLY_UI_EVALUATION para impedir conexiones remotas.",
         )
     }
-    if (isCerclyStaging) {
+    if (isLocalAndroidQa) {
+        defaultConfig {
+            applicationIdSuffix = ".localqa"
+            manifestPlaceholders["appLabel"] = "Cercly QA local"
+            manifestPlaceholders["authCallbackScheme"] = "com.cercly.cercly.localqa"
+        }
+    } else if (isCerclyStaging) {
         defaultConfig {
             applicationIdSuffix = ".staging"
             manifestPlaceholders["appLabel"] = "Cercly STAGING"
@@ -206,6 +226,14 @@ android {
     buildTypes {
         release {
             signingConfig = releaseSigningConfig
+        }
+    }
+}
+
+androidComponents {
+    beforeVariants(selector().all()) { variante ->
+        if (isLocalAndroidQa && variante.buildType != "debug") {
+            variante.enable = false
         }
     }
 }
