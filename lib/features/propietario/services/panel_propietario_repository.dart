@@ -41,6 +41,7 @@ abstract interface class PanelPropietarioRepository {
   Future<List<PlanComercial>> planes();
   Future<List<ProductoPlay>> productos();
   Future<MetricasNegocio> estadisticas(String negocioId);
+  Future<EstadisticasPatrocinio?> rendimientoPatrocinado(String negocioId);
   Future<void> prepararPrueba(String negocioId, String plan, String solicitud);
   Future<CompraComercial> estadoCompra(
     CompraComercial compra,
@@ -172,6 +173,21 @@ class SupabasePanelPropietarioRepository implements PanelPropietarioRepository {
     _verificarSesion();
     return const {};
   }
+
+  @override
+  Future<EstadisticasPatrocinio?> rendimientoPatrocinado(String negocioId) =>
+      _consulta(() async {
+        try {
+          final datos = await _client.rpc<FilaComercial>(
+            'patrocinio_estadisticas',
+            params: {'p_establecimiento': negocioId},
+          );
+          return EstadisticasPatrocinio.fromJson(datos);
+        } on PostgrestException catch (error) {
+          if (error.code == 'PGRST202' || error.code == '42883') return null;
+          rethrow;
+        }
+      });
 
   @override
   Future<void> prepararPrueba(

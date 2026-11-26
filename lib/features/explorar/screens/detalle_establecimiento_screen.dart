@@ -34,6 +34,7 @@ class DetalleEstablecimientoScreen extends StatefulWidget {
   const DetalleEstablecimientoScreen({
     required this.establecimiento,
     this.promocionInicialId,
+    this.alAbrirPromocion,
     this.mapasService,
     this.ubicacionService,
     this.rutaService,
@@ -48,6 +49,7 @@ class DetalleEstablecimientoScreen extends StatefulWidget {
 
   final EstablecimientoPublicoModel establecimiento;
   final String? promocionInicialId;
+  final VoidCallback? alAbrirPromocion;
   final MapasExternosService? mapasService;
   final UbicacionService? ubicacionService;
   final RutaService? rutaService;
@@ -84,6 +86,9 @@ class _DetalleEstablecimientoScreenState
         final destino = _promocionInicial.currentContext;
         if (mounted && destino != null) {
           Scrollable.ensureVisible(destino, alignment: 0.1);
+          if (ModalRoute.of(context)?.isCurrent == true) {
+            widget.alAbrirPromocion?.call();
+          }
         }
       });
     }

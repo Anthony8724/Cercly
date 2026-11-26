@@ -362,11 +362,13 @@ class _Estadisticas extends StatelessWidget {
     required this.nivel,
     required this.nivelConfirmado,
     required this.metricas,
+    required this.rendimiento,
     required this.reintentar,
   });
   final String? nivel;
   final bool nivelConfirmado;
   final Future<MetricasNegocio> metricas;
+  final Future<EstadisticasPatrocinio?> rendimiento;
   final VoidCallback reintentar;
 
   @override
@@ -403,6 +405,40 @@ class _Estadisticas extends StatelessWidget {
           ),
         ],
       ),
+      if (nivelConfirmado && nivel != null)
+        FutureBuilder(
+          future: rendimiento,
+          builder: (context, snapshot) {
+            if (snapshot.connectionState != ConnectionState.done) {
+              return const _Cargando();
+            }
+            if (snapshot.hasError) return _Problema(snapshot.error!, reintentar);
+            final datos = snapshot.data;
+            if (datos == null) {
+              return const _Tarjeta(
+                icono: Icons.campaign_outlined,
+                titulo: 'Rendimiento patrocinado',
+                children: [
+                  Text(
+                    'La medición comercial todavía no está disponible en este entorno.',
+                  ),
+                ],
+              );
+            }
+            if (datos.nivel == 'gratuitas') {
+              return const _Tarjeta(
+                icono: Icons.storefront_outlined,
+                titulo: 'Actividad operativa',
+                children: [
+                  Text(
+                    'Consulta la ficha, las promociones y su vigencia en Inicio y Promociones.',
+                  ),
+                ],
+              );
+            }
+            return _RendimientoPatrocinado(datos);
+          },
+        ),
       FutureBuilder(
         future: metricas,
         builder: (context, snapshot) {
@@ -440,6 +476,58 @@ class _Estadisticas extends StatelessWidget {
           );
         },
       ),
+    ],
+  );
+}
+
+class _RendimientoPatrocinado extends StatelessWidget {
+  const _RendimientoPatrocinado(this.datos);
+  final EstadisticasPatrocinio datos;
+
+  @override
+  Widget build(BuildContext context) => _Tarjeta(
+    icono: Icons.campaign_outlined,
+    titulo: 'Rendimiento patrocinado',
+    children: [
+      Text('Impresiones válidas · ${datos.impresiones ?? 'Sin datos todavía'}'),
+      const Text(
+        'Cuenta una tarjeta con al menos la mitad visible durante un segundo continuo.',
+      ),
+      Text('Aperturas de detalle · ${datos.aperturas ?? 'Sin datos todavía'}'),
+      const Text('Cuenta cuando el detalle patrocinado se abre.'),
+      const Text('Cada cuenta suma como máximo un evento de cada tipo por promoción, superficie y día.'),
+      if (datos.promociones.isNotEmpty)
+        _FilasRendimiento('Por promoción', datos.promociones),
+      if (datos.superficies.isNotEmpty)
+        _FilasRendimiento('Por superficie', datos.superficies),
+      if (datos.dias.length >= 2)
+        _FilasRendimiento('Evolución diaria · Ecuador', datos.dias),
+    ],
+  );
+}
+
+class _FilasRendimiento extends StatelessWidget {
+  const _FilasRendimiento(this.titulo, this.filas);
+  final String titulo;
+  final List<FilaRendimiento> filas;
+
+  @override
+  Widget build(BuildContext context) => ExpansionTile(
+    tilePadding: EdgeInsets.zero,
+    title: Text(titulo),
+    children: [
+      for (final fila in filas)
+        ListTile(
+          contentPadding: EdgeInsets.zero,
+          title: Text(switch (fila.etiqueta) {
+            'inicio' => 'Inicio',
+            'promociones' => 'Promociones',
+            _ => fila.etiqueta,
+          }),
+          subtitle: Text(
+            '${fila.impresiones} impresiones · ${fila.aperturas} aperturas',
+          ),
+        ),
     ],
   );
 }

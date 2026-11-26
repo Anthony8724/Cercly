@@ -184,6 +184,7 @@ class _PromocionesScreenState extends State<PromocionesScreen> {
   Future<void> _abrirDetalle(
     EstablecimientoPublicoModel establecimiento, [
     String? promocionId,
+    VoidCallback? alAbrirPromocion,
   ]) => Navigator.of(context).push<void>(
     MaterialPageRoute<void>(
       builder: (routeContext) =>
@@ -191,6 +192,7 @@ class _PromocionesScreenState extends State<PromocionesScreen> {
           DetalleEstablecimientoScreen(
             establecimiento: establecimiento,
             promocionInicialId: promocionId,
+            alAbrirPromocion: alAbrirPromocion,
           ),
     ),
   );

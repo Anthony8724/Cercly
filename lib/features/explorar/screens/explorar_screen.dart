@@ -45,6 +45,7 @@ class ExplorarScreen extends StatelessWidget {
     BuildContext context,
     EstablecimientoPublicoModel establecimiento, [
     String? promocionId,
+    VoidCallback? alAbrirPromocion,
   ]) {
     Navigator.of(context).push(
       MaterialPageRoute<void>(
@@ -53,6 +54,7 @@ class ExplorarScreen extends StatelessWidget {
             DetalleEstablecimientoScreen(
               establecimiento: establecimiento,
               promocionInicialId: promocionId,
+              alAbrirPromocion: alAbrirPromocion,
             ),
       ),
     );
@@ -149,8 +151,13 @@ class ExplorarScreen extends StatelessWidget {
                               categoriaId: controller.categoriaId,
                               subcategoriaId: controller.subcategoriaId,
                               busqueda: controller.busqueda,
-                              onOferta: (negocio, promocion) =>
-                                  _abrirDetalle(context, negocio, promocion),
+                              onOferta: (negocio, promocion, alAbrir) =>
+                                  _abrirDetalle(
+                                    context,
+                                    negocio,
+                                    promocion,
+                                    alAbrir,
+                                  ),
                               revisionRecarga: controller.revisionDestacadas,
                               resolverEstablecimiento: resolverEstablecimiento,
                               latitudUsuario: ubicacion?.latitud,

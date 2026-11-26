@@ -17,6 +17,7 @@ class PromocionDestacadaModel {
     this.distanciaMetros,
     this.asignacionId,
     this.vencePatrocinio,
+    this.exposicion,
   });
 
   final String id;
@@ -36,6 +37,7 @@ class PromocionDestacadaModel {
   final double? distanciaMetros;
   final String? asignacionId;
   final DateTime? vencePatrocinio;
+  final String? exposicion;
 
   bool patrocinioVigenteEn(DateTime ahora) =>
       activa &&
@@ -83,6 +85,7 @@ class PromocionDestacadaModel {
       activa: activa,
       asignacionId: asignacionId,
       vencePatrocinio: vencePatrocinio,
+      exposicion: exposicion,
       distanciaMetros: distanciaMetros ?? this.distanciaMetros,
     );
   }
@@ -112,6 +115,7 @@ class PromocionDestacadaModel {
       activa: datos['activa'] as bool? ?? true,
       distanciaMetros: (datos['distancia_metros'] as num?)?.toDouble(),
       asignacionId: datos['asignacion_id'] as String?,
+      exposicion: datos['exposicion'] as String?,
       vencePatrocinio: DateTime.tryParse(
         datos['vence_patrocinio'] as String? ?? '',
       ),

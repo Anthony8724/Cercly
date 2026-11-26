@@ -149,3 +149,28 @@ enum MetricaNegocio {
 
 /// Un valor ausente indica que ninguna fuente produjo la métrica del período.
 typedef MetricasNegocio = Map<MetricaNegocio, int>;
+
+typedef FilaRendimiento = ({String etiqueta, int impresiones, int aperturas});
+
+class EstadisticasPatrocinio {
+  EstadisticasPatrocinio.fromJson(FilaComercial row)
+    : nivel = row['nivel'] as String,
+      impresiones = (row['impresiones'] as num?)?.toInt(),
+      aperturas = (row['aperturas'] as num?)?.toInt(),
+      promociones = _filas(row['promociones'], 'titulo'),
+      superficies = _filas(row['superficies'], 'superficie'),
+      dias = _filas(row['dias'], 'dia');
+
+  final String nivel;
+  final int? impresiones, aperturas;
+  final List<FilaRendimiento> promociones, superficies, dias;
+
+  static List<FilaRendimiento> _filas(Object? datos, String etiqueta) => [
+    for (final fila in (datos as List?) ?? const [])
+      (
+        etiqueta: fila[etiqueta] as String,
+        impresiones: (fila['impresiones'] as num).toInt(),
+        aperturas: (fila['aperturas'] as num).toInt(),
+      ),
+  ];
+}

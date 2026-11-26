@@ -145,6 +145,13 @@ class _Repo implements PanelPropietarioRepository {
   Future<MetricasNegocio> estadisticas(String negocioId) async => const {};
 
   @override
+  Future<EstadisticasPatrocinio?> rendimientoPatrocinado(
+    String negocioId,
+  ) async => rendimiento[negocioId];
+
+  final rendimiento = <String, EstadisticasPatrocinio>{};
+
+  @override
   Future<void> prepararPrueba(
     String negocioId,
     String plan,
@@ -496,6 +503,31 @@ void main() {
       } finally {
         semantics.dispose();
       }
+    },
+  );
+
+  testWidgets(
+    'Premium presenta totales y superficies devueltos para el negocio',
+    (tester) async {
+      final repo = _Repo()
+        ..resumenes[_cafe.id] = _premium
+        ..rendimiento[_cafe.id] = EstadisticasPatrocinio.fromJson({
+          'nivel': 'avanzadas',
+          'impresiones': 2,
+          'aperturas': 1,
+          'superficies': [
+            {'superficie': 'inicio', 'impresiones': 2, 'aperturas': 1},
+          ],
+          'dias': [
+            {'dia': '2026-11-25', 'impresiones': 2, 'aperturas': 1},
+          ],
+        });
+      await _abrir(tester, repo);
+      await _tab(tester, 'Estadísticas');
+      await _desplazar(tester, find.text('Por superficie'));
+      expect(find.text('Impresiones válidas · 2'), findsOneWidget);
+      expect(find.text('Aperturas de detalle · 1'), findsOneWidget);
+      expect(find.text('Evolución diaria · Ecuador'), findsNothing);
     },
   );
 

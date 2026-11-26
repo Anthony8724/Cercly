@@ -44,6 +44,7 @@ class _PanelPropietarioScreenState extends State<PanelPropietarioScreen>
   Future<ResumenComercial>? _resumen;
   Future<List<PromocionModel>>? _promociones;
   Future<MetricasNegocio>? _metricas;
+  Future<EstadisticasPatrocinio?>? _rendimiento;
   final _solicitudes = <(String, String), String>{};
   String? _seleccion;
   int _tab = 0;
@@ -116,6 +117,7 @@ class _PanelPropietarioScreenState extends State<PanelPropietarioScreen>
         setState(() {
           _negocios = SynchronousFuture(negocios);
           _resumen = SynchronousFuture(resumen);
+          if (_tab == 2) _rendimiento = _leer(repo.rendimientoPatrocinado(id));
         });
       }
     } catch (error, stackTrace) {
@@ -156,6 +158,7 @@ class _PanelPropietarioScreenState extends State<PanelPropietarioScreen>
     _resumen = null;
     _promociones = null;
     _metricas = null;
+    _rendimiento = null;
     final repo = _repo;
     final carga = ++_cargaCuenta;
     _negocios = _leer(
@@ -188,6 +191,19 @@ class _PanelPropietarioScreenState extends State<PanelPropietarioScreen>
     _resumen = id == null ? null : _leer(_repo.resumen(id));
     _promociones = id == null ? null : _leer(_repo.promociones(id));
     _metricas = id == null ? null : _leer(_repo.estadisticas(id));
+    _rendimiento = id == null || _tab != 2
+        ? null
+        : _leer(_repo.rendimientoPatrocinado(id));
+  }
+
+  void _seleccionarTab(int indice) {
+    setState(() {
+      _tab = indice;
+      final negocio = _seleccion;
+      if (indice == 2 && negocio != null) {
+        _rendimiento = _leer(_repo.rendimientoPatrocinado(negocio));
+      }
+    });
   }
 
   Future<void> _refrescar() async {
@@ -385,7 +401,7 @@ class _PanelPropietarioScreenState extends State<PanelPropietarioScreen>
             TextStyle(color: sky.text, fontSize: 11),
           ),
           selectedIndex: _tab,
-          onDestinationSelected: (index) => setState(() => _tab = index),
+          onDestinationSelected: _seleccionarTab,
           destinations: const [
             NavigationDestination(
               icon: Icon(Icons.dashboard_outlined),
@@ -459,7 +475,7 @@ class _PanelPropietarioScreenState extends State<PanelPropietarioScreen>
               'Actividad de la ficha, promociones, contactos y rutas.',
             ),
             TextButton(
-              onPressed: () => setState(() => _tab = 2),
+              onPressed: () => _seleccionarTab(2),
               child: const Text('Ver estadísticas'),
             ),
           ],
@@ -503,6 +519,7 @@ class _PanelPropietarioScreenState extends State<PanelPropietarioScreen>
                 snapshot.connectionState == ConnectionState.done &&
                 !snapshot.hasError,
             metricas: _metricas!,
+            rendimiento: _rendimiento!,
             reintentar: _refrescar,
           ),
         ),

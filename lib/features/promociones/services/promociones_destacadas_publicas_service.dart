@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:supabase_flutter/supabase_flutter.dart';
@@ -143,4 +144,28 @@ class PromocionesDestacadasPublicasService {
         params: {'p_asignacion': asignacionId},
       )
       .timeout(const Duration(seconds: 8));
+
+  Future<bool> registrarEvento(String exposicion, String tipo) async {
+    final usuario = _supabase.auth.currentUser?.id;
+    if (usuario == null) return false;
+    for (var intento = 0; intento < 2; intento++) {
+      if (_supabase.auth.currentUser?.id != usuario) return false;
+      try {
+        final resultado = await _supabase
+            .rpc<String>(
+              'patrocinio_registrar_evento',
+              params: {'p_exposicion': exposicion, 'p_tipo': tipo},
+            )
+            .timeout(const Duration(seconds: 4));
+        return resultado == 'registrado' || resultado == 'duplicado';
+      } on PostgrestException {
+        return false;
+      } catch (_) {
+        if (intento == 0) {
+          await Future<void>.delayed(const Duration(milliseconds: 350));
+        }
+      }
+    }
+    return false;
+  }
 }

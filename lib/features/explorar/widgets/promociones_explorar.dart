@@ -10,6 +10,7 @@ import '../../establecimientos/models/establecimiento_publico_model.dart';
 import '../../establecimientos/services/establecimiento_publico_service.dart';
 import '../../promociones/models/promocion_destacada_model.dart';
 import '../../promociones/services/promociones_destacadas_publicas_service.dart';
+import '../../promociones/widgets/medidor_impresion_patrocinada.dart';
 
 typedef CargarPromocionesExplorar =
     Future<List<PromocionDestacadaModel>> Function();
@@ -42,7 +43,8 @@ class PromocionesExplorar extends StatefulWidget {
   final List<EstablecimientoPublicoModel> establecimientos;
   final ValueChanged<EstablecimientoPublicoModel> onEstablecimiento;
   final VoidCallback? onVerTodas;
-  final void Function(EstablecimientoPublicoModel, String)? onOferta;
+  final void Function(EstablecimientoPublicoModel, String, VoidCallback?)?
+  onOferta;
   final Future<bool> Function(String asignacionId)? validarPatrocinio;
   final String titulo;
   final bool visible;
@@ -73,6 +75,29 @@ class _PromocionesExplorarState extends State<PromocionesExplorar>
   Timer? _vigencia;
   bool _enPrimerPlano = true;
   late final _catalogo = PromocionesDestacadasPublicasService();
+  final _impresas = <String>{};
+  int? _diaComercial;
+
+  bool get _puedeMedir =>
+      widget.patrocinioRemoto && widget.visible && _enPrimerPlano;
+
+  Future<void> _registrar(
+    PromocionDestacadaModel promocion,
+    String tipo,
+  ) async {
+    final token = promocion.exposicion;
+    if (!_puedeMedir ||
+        token == null ||
+        !promocion.patrocinioVigenteEn(DateTime.now())) {
+      return;
+    }
+    final asignacion = promocion.asignacionId;
+    if (tipo == 'impresion' && _impresas.contains(asignacion)) return;
+    final registrado = await _catalogo.registrarEvento(token, tipo);
+    if (registrado && tipo == 'impresion' && asignacion != null && mounted) {
+      _impresas.add(asignacion);
+    }
+  }
 
   bool get _validacionRemota =>
       widget.patrocinioRemoto || widget.validarPatrocinio != null;
@@ -124,7 +149,13 @@ class _PromocionesExplorarState extends State<PromocionesExplorar>
           if (establecimiento.promociones.any(
             (item) => item.id == promocion.id,
           )) {
-            widget.onOferta!(establecimiento, promocion.id);
+            widget.onOferta!(
+              establecimiento,
+              promocion.id,
+              promocion.exposicion == null
+                  ? null
+                  : () => _registrar(promocion, 'apertura'),
+            );
           } else {
             _cargar();
           }
@@ -323,6 +354,16 @@ class _PromocionesExplorarState extends State<PromocionesExplorar>
     }
 
     final ahora = DateTime.now();
+    final dia =
+        ahora
+            .toUtc()
+            .subtract(const Duration(hours: 5))
+            .millisecondsSinceEpoch ~/
+        Duration.millisecondsPerDay;
+    if (_diaComercial != dia) {
+      _diaComercial = dia;
+      _impresas.clear();
+    }
     final promociones = _promociones
         .where((promocion) => promocion.patrocinioVigenteEn(ahora))
         .toList(growable: false);
@@ -390,12 +431,23 @@ class _PromocionesExplorarState extends State<PromocionesExplorar>
                 promocion.establecimientoId,
               );
 
-              return _TarjetaPromocion(
+              final tarjeta = _TarjetaPromocion(
                 key: Key('promocion-${promocion.id}'),
                 establecimiento: establecimiento,
                 promocion: promocion,
                 cargando: _abriendoId == promocion.establecimientoId,
                 onTap: _abriendoId != null ? null : () => _abrir(promocion),
+              );
+              if (!_puedeMedir ||
+                  promocion.exposicion == null ||
+                  _impresas.contains(promocion.asignacionId)) {
+                return tarjeta;
+              }
+              return MedidorImpresionPatrocinada(
+                key: ValueKey((promocion.asignacionId, _version)),
+                activo: true,
+                alVer: () => _registrar(promocion, 'impresion'),
+                child: tarjeta,
               );
             },
           ),
