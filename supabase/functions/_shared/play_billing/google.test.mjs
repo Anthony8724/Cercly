@@ -5,6 +5,7 @@ import { crearPlayGoogle } from './google.mjs';
 import { crearAccesoGoogle, crearVerificadorPubSub } from './identidad_google.mjs';
 import { crearManejadorPlay } from './http.mjs';
 import { crearServicioComprasPlay } from './servicio.mjs';
+import { esEntornoPlayAislado, leerConfiguracionPlayLicencia } from './entorno_licencia.mjs';
 
 const paquete = 'com.cercly.cercly';
 const producto = 'cercly_impulso_8d';
@@ -172,8 +173,6 @@ test('Una compra real ajena al contexto de licencia nunca alcanza adjudicación 
   await servicio.recibirCompra('sintetico',{intencion:ids(1),token});
   assert.deepEqual(await servicio.procesarUno(),['respuesta_no_admitida','revision']);
 });
-import { esEntornoPlayAislado } from './entorno_licencia.mjs';
-
 test('La función de licencia exige despliegue, Auth y base de datos del mismo proyecto aislado', () => {
   const ref = 'abcdefghijklmnopqrst';
   const api = new URL(`https://${ref}.supabase.co`);
@@ -196,4 +195,73 @@ test('La función de licencia exige despliegue, Auth y base de datos del mismo p
   ]) {
     assert.equal(esEntornoPlayAislado({ ...entorno, dbUrl: new URL(url) }), false);
   }
+});
+
+test('Configuración de licencia exige una clave del Edge, un tester y recursos Cloud del proyecto autorizado', () => {
+  const ref = 'abcdefghijklmnopqrst';
+  const google = 'cercly-licencia-sintetica';
+  const api = `https://${ref}.supabase.co`;
+  const configuracion = {
+    CERCLY_PLAY_MODO: 'licencia',
+    CERCLY_PLAY_LICENSE_PROJECT_REF: ref,
+    CERCLY_PLAY_AUTH_URL: api,
+    SUPABASE_URL: api,
+    SUPABASE_PUBLISHABLE_KEYS: '{"default":"sb_publishable_sintetica"}',
+    CERCLY_PLAY_AUTH_PUBLICABLE: 'sb_publishable_sintetica',
+    CERCLY_PLAY_WORKER_DB_URL: `postgres://cercly_play_license_login:ficticia@db.${ref}.supabase.co:5432/postgres`,
+    CERCLY_PLAY_TESTERS_SUPABASE: ids(42),
+    CERCLY_PLAY_WORKER_SECRET: 'x'.repeat(43),
+    CERCLY_PLAY_CUSTODIA_BASE64: Buffer.alloc(32, 7).toString('base64'),
+    CERCLY_PLAY_GOOGLE_PROJECT_ID: google,
+    CERCLY_PLAY_GOOGLE_SA: `publisher-qa@${google}.iam.gserviceaccount.com`,
+    CERCLY_PLAY_GOOGLE_PEM: llave.privateKey.export({ format: 'pem', type: 'pkcs8' }),
+    CERCLY_PLAY_PUBSUB_SUBSCRIPTION: `projects/${google}/subscriptions/play-rtdn`,
+    CERCLY_PLAY_PUBSUB_AUDIENCE: api + '/functions/v1/play-billing/rtdn',
+    CERCLY_PLAY_PUBSUB_SA: `rtdn-qa@${google}.iam.gserviceaccount.com`,
+    CERCLY_PLAY_PUBSUB_SUB: '100000000001',
+  };
+  const leer = (cambios = {}) => {
+    const valores = { ...configuracion, ...cambios };
+    return leerConfiguracionPlayLicencia(nombre => valores[nombre] ?? '');
+  };
+  assert.equal(leer()?.tester, ids(42));
+  for (const variable of Object.keys(configuracion)) {
+    assert.equal(leer({ [variable]: '' }), null, variable);
+  }
+  for (const cambio of [
+    { CERCLY_PLAY_AUTH_PUBLICABLE: 'sb_publishable_otro_proyecto' },
+    { SUPABASE_PUBLISHABLE_KEYS: '[' },
+    { CERCLY_PLAY_TESTERS_SUPABASE: ids(42) + ',' + ids(43) },
+    { CERCLY_PLAY_GOOGLE_SA: 'publisher-qa@ajeno-proyecto.iam.gserviceaccount.com' },
+    { CERCLY_PLAY_PUBSUB_SA: configuracion.CERCLY_PLAY_GOOGLE_SA },
+    { CERCLY_PLAY_PUBSUB_SUBSCRIPTION: 'projects/ajeno-proyecto/subscriptions/play-rtdn' },
+    { CERCLY_PLAY_PUBSUB_AUDIENCE: api + '.ejemplo.test/functions/v1/play-billing/rtdn' },
+    { CERCLY_PLAY_CUSTODIA_BASE64: configuracion.CERCLY_PLAY_CUSTODIA_BASE64 + '=' },
+    { CERCLY_PLAY_MODO: 'sintetico' },
+  ]) assert.equal(leer(cambio), null, Object.keys(cambio)[0]);
+});
+
+test('Estado oficial consulta PostgreSQL solo tras Auth y rechaza un trabajador indisponible', async () => {
+  let intentos = 0;
+  const handler = crearManejadorPlay({
+    modo: 'licencia',
+    verificarSesion: async jwt => jwt === 'titular',
+    comprobarPreparacion: async () => {
+      intentos++;
+      if (intentos === 1) throw new Error('detalle privado de PostgreSQL');
+      return intentos === 3;
+    },
+  });
+  const estado = token => handler(new Request('https://qa.example.test/play-billing/estado', {
+    method: 'POST', headers: { authorization: 'Bearer ' + token },
+  }));
+  assert.equal((await estado('otro')).status, 403);
+  assert.equal(intentos, 0);
+  for (const i of [1, 2]) {
+    const respuesta = await estado('titular');
+    assert.equal(respuesta.status, 503);
+    assert.deepEqual(await respuesta.json(), { estado: 'no_disponible' });
+    assert.equal(intentos, i);
+  }
+  assert.deepEqual(await (await estado('titular')).json(), { estado: 'licencia' });
 });

@@ -108,6 +108,7 @@ class _Servidor implements PlayServidorQa {
   String? sesion = 'titular-a';
   bool habilitado = true;
   int capacidades = 0, recibidas = 0;
+  bool caidaRed = false;
   String estadoServidor = 'pendiente';
   PlayVinculoQa? recuperada = vinculo;
   final solicitudes = <String>[];
@@ -143,6 +144,7 @@ class _Servidor implements PlayServidorQa {
 
   @override
   Future<void> recibir(String intencion, String token) async {
+    if (caidaRed) throw TimeoutException('Red sintética no disponible');
     expect(intencion, 'intencion');
     expect(token, 'recibo-privado-sintetico');
     recibidas++;
@@ -236,6 +238,37 @@ void main() {
     expect(await flujo.verificar(compra(producto: 'premio-falso')), isNull);
     expect(servidor.recibidas, 0);
   });
+
+  test(
+    'una sesión nueva recupera desde Play tras perder conectividad',
+    () async {
+      play.restaurada = (estado: 'ok', compras: [compra()]);
+      servidor.caidaRed = true;
+      await expectLater(
+        flujo.verificar((await flujo.recuperar()).compras.single),
+        throwsA(isA<TimeoutException>()),
+      );
+      expect(servidor.recibidas, 0);
+      expect(servidor.solicitudes, isEmpty);
+
+      final reinstalado = FlujoPlayQa(
+        negocio: 'negocio',
+        dispositivo: play,
+        servidor: servidor,
+        catalogo: flujo.catalogo,
+      );
+      servidor.caidaRed = false;
+      servidor.estadoServidor = 'aplicada';
+      expect(
+        await reinstalado.verificar(
+          (await reinstalado.recuperar()).compras.single,
+        ),
+        'aplicada',
+      );
+      expect(servidor.recibidas, 1);
+      expect(servidor.solicitudes, isEmpty);
+    },
+  );
 
   test(
     'una sesión anterior no envía un token devuelto fuera de plazo',

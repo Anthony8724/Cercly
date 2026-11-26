@@ -28,7 +28,9 @@ async function leer(req, maximo) {
   }
 }
 
-export function crearManejadorPlay({ modo = 'apagado', servicio, verificarSesion, secretoTrabajador }) {
+export function crearManejadorPlay({
+  modo = 'apagado', servicio, verificarSesion, secretoTrabajador, comprobarPreparacion = async () => false,
+}) {
   const digest = valor => createHash('sha256').update(valor).digest();
   const clave = typeof secretoTrabajador === 'string' && secretoTrabajador.length >= 32
     ? digest(secretoTrabajador) : null;
@@ -50,7 +52,11 @@ export function crearManejadorPlay({ modo = 'apagado', servicio, verificarSesion
       const jwt = bearer(req);
       if (!jwt) return json({ estado: 'sin_autorizacion' }, 401);
       if (accion === 'estado') {
-        return await verificarSesion(jwt) ? json({ estado: modo }) : json({ estado: 'sin_autorizacion' }, 403);
+        if (!await verificarSesion(jwt)) return json({ estado: 'sin_autorizacion' }, 403);
+        if (modo === 'licencia' && await comprobarPreparacion() !== true) {
+          return json({ estado: 'no_disponible' }, 503);
+        }
+        return json({ estado: modo });
       }
       let datos;
       try {

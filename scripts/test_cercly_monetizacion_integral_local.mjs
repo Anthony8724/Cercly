@@ -1,4 +1,4 @@
-// Requiere la instancia local desechable cercly_b6_aislado. Sin credenciales alojadas.
+// Requiere una instancia local desechable de Cercly. Sin credenciales alojadas.
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { randomBytes, randomUUID } from 'node:crypto';
@@ -10,7 +10,10 @@ import { crearPlaySimulado } from '../supabase/functions/_shared/play_billing/si
 import { valor } from './test_helpers/play_billing_db.mjs';
 
 const api = 'http://127.0.0.1:54321';
-const contenedor = 'supabase_db_cercly_b6_aislado';
+const proyecto = process.env.CERCLY_TEST_LOCAL_PROJECT ?? 'cercly_b6_aislado';
+assert(['cercly_b6_aislado', 'cercly_b93_aislado', 'cercly_b93_comercial'].includes(proyecto),
+  'Proyecto local no autorizado');
+const contenedor = 'supabase_db_' + proyecto;
 const [archivo, modo, ficha] = process.argv.slice(2);
 assert(modo === undefined || ['--preparar-android','--confirmar-android','--estado-android'].includes(modo),
   'Modo de ensayo desconocido');
@@ -24,7 +27,11 @@ assert(config?.API_URL === api &&
   config.DB_URL === 'postgresql://postgres:postgres@127.0.0.1:54322/postgres',
   'Solo se permite la configuración de la instancia local desechable');
 const ids = execFileSync('podman',['--remote=false','ps','--format','{{.Names}}'],{encoding:'utf8'}).split('\n');
-assert(ids.includes(contenedor), 'Falta la instancia desechable del Bloque 6');
+assert(ids.includes(contenedor), 'Falta la instancia desechable elegida');
+const puertoApi = execFileSync('podman', ['--remote=false','port','supabase_kong_'+proyecto,'8000/tcp'], {encoding:'utf8'});
+const puertoDb = execFileSync('podman', ['--remote=false','port',contenedor,'5432/tcp'], {encoding:'utf8'});
+assert(/:54321$/m.test(puertoApi.trim()) && /:54322$/m.test(puertoDb.trim()),
+  'El proyecto aislado debe ocupar los puertos verificados');
 
 function sql(sentencia) {
   const r = spawnSync('podman',['--remote=false','exec','-i',contenedor,'psql',

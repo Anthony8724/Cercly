@@ -67,16 +67,7 @@ node supabase/functions/_shared/play_billing/google.test.mjs
 python3 scripts/test_supabase_security_local.py --postgres-17-6
 ```
 
-El recorrido Deno reutiliza la instancia desechable del [Bloque 6.1](MONETIZACION_BLOQUE_6_1_ANDROID.md). Aplica la migración solo ahí y usa estado JSON y ficha sintética nuevos. Para representar la conexión de mínimo privilegio en ese contenedor, se concede temporalmente `SET` sin herencia desde `postgres`. Se revoca al terminar sin eliminar el rol preparado por la migración.
-
-```bash
-podman exec supabase_db_cercly_b6_aislado psql -X -U supabase_admin -d postgres -v ON_ERROR_STOP=1 \
-  -c 'grant cercly_play_worker to postgres with inherit false, set true'
-node scripts/test_cercly_monetizacion_integral_local.mjs "$ESTADO" --preparar-android "$FICHA"
-deno run --no-lock --node-modules-dir=none --allow-read="$ESTADO,$FICHA" \
-  --allow-net=127.0.0.1:54321,127.0.0.1:54322 --allow-env \
-  scripts/test_cercly_play_licencia_local.ts "$ESTADO" "$FICHA"
-```
+El recorrido Deno se repite mediante el [arnés de licencia del Bloque 9.3](MONETIZACION_BLOQUE_9_3_LICENCIA_AISLADA.md#repetición-local). Usa una instancia local nueva y un LOGIN PostgreSQL temporal con los mismos privilegios que exigirá el servidor de licencia.
 
 [Puente Android y manifiesto](../android/app/src/localBillingQa/) · [Flutter](../lib/features/propietario/billing/) · [Adaptador y OIDC](../supabase/functions/_shared/play_billing/) · [Edge Function](../supabase/functions/play-billing/index.ts) · [Migración](../supabase/migrations/20261126122041_monetizacion_play_puerta_licencia.sql)
 

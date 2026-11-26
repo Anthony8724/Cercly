@@ -4,30 +4,18 @@ import { crearAccesoGoogle, crearVerificadorPubSub } from '../_shared/play_billi
 import { crearServicioComprasPlay } from '../_shared/play_billing/servicio.mjs';
 import { crearPersistenciaPlay } from '../_shared/play_billing/persistencia.mjs';
 import { crearManejadorPlay } from '../_shared/play_billing/http.mjs';
-import { esEntornoPlayAislado } from '../_shared/play_billing/entorno_licencia.mjs';
+import { leerConfiguracionPlayLicencia, uuidPlay } from '../_shared/play_billing/entorno_licencia.mjs';
+import { comprobarPuertaPlay } from '../_shared/play_billing/preparacion.mjs';
 
 // Requiere una revisión y autorización posterior, además de secretos válidos.
 const conexionOficialAprobada: boolean = false;
 const deshabilitado = crearManejadorPlay({ modo: 'apagado', servicio: null, verificarSesion: null, secretoTrabajador: null });
-const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 async function configurar() {
-  const env = (nombre: string) => Deno.env.get(nombre) ?? '';
-  if (env('CERCLY_PLAY_MODO') !== 'licencia') return deshabilitado;
-  const api = new URL(env('CERCLY_PLAY_AUTH_URL'));
-  const clavePublica = env('CERCLY_PLAY_AUTH_PUBLICABLE');
-  const testers = new Set(env('CERCLY_PLAY_TESTERS_SUPABASE').split(',').map(x => x.trim()));
-  const secretoTrabajador = env('CERCLY_PLAY_WORKER_SECRET');
-  const suscripcion = env('CERCLY_PLAY_PUBSUB_SUBSCRIPTION');
-  const dbUrl = new URL(env('CERCLY_PLAY_WORKER_DB_URL'));
-  const clave = Buffer.from(env('CERCLY_PLAY_CUSTODIA_BASE64'), 'base64');
-  if (!esEntornoPlayAislado({ api, desplegado: env('SUPABASE_URL'), ref: env('CERCLY_PLAY_LICENSE_PROJECT_REF'), dbUrl }) ||
-      !clavePublica.startsWith('sb_publishable_') || ![...testers].every(x => uuid.test(x)) || testers.size > 25 ||
-      secretoTrabajador.length < 32 || secretoTrabajador.length > 256 ||
-      !/^projects\/[a-z0-9-]+\/subscriptions\/[a-zA-Z0-9._~-]+$/.test(suscripcion) ||
-      clave.length !== 32) {
-    return deshabilitado;
-  }
+  const configuracion = leerConfiguracionPlayLicencia((nombre: string) => Deno.env.get(nombre) ?? '');
+  if (!configuracion) return deshabilitado;
+  const { api, dbUrl, clavePublica, tester, secretoTrabajador, claveCustodia,
+    suscripcion, identidadPublisher, identidadPubSub } = configuracion;
   const verificarSesion = async (token: string) => {
     try {
       const respuesta = await fetch(new URL('auth/v1/user', api), {
@@ -35,27 +23,21 @@ async function configurar() {
         headers: { apikey: clavePublica, authorization: 'Bearer ' + token },
       });
       if (!respuesta.ok) return null;
-      const usuario = (await respuesta.json()).id;
-      if (!testers.has(usuario)) return null;
+      const { id: usuario, is_anonymous: anonimo } = await respuesta.json();
+      if (usuario !== tester || anonimo === true) return null;
       const claims = JSON.parse(Buffer.from(token.split('.')[1], 'base64url').toString('utf8'));
-      return claims.sub === usuario && uuid.test(claims.session_id ?? '')
+      return claims.sub === usuario && uuidPlay.test(claims.session_id ?? '')
         ? { usuario, sesion: claims.session_id } : null;
     } catch {
       return null;
     }
   };
+  const obtenerAcceso = crearAccesoGoogle(identidadPublisher);
   const play = crearPlayGoogle({
     autorizado: conexionOficialAprobada,
-    obtenerAcceso: crearAccesoGoogle({
-      correo: env('CERCLY_PLAY_GOOGLE_SA'),
-      pem: env('CERCLY_PLAY_GOOGLE_PEM'),
-    }),
+    obtenerAcceso,
   });
-  const verificarPubSub = crearVerificadorPubSub({
-    audiencia: env('CERCLY_PLAY_PUBSUB_AUDIENCE'),
-    correo: env('CERCLY_PLAY_PUBSUB_SA'),
-    sujeto: env('CERCLY_PLAY_PUBSUB_SUB'),
-  });
+  const verificarPubSub = crearVerificadorPubSub(identidadPubSub);
   const { default: postgres } = await import('npm:postgres@3.4.8');
   const sql = postgres(dbUrl.toString(), { ssl: 'verify-full', max: 2, connect_timeout: 5, prepare: false });
   const db = crearPersistenciaPlay(async (operacion: string, args: unknown[]) => {
@@ -64,9 +46,13 @@ async function configurar() {
     return filas[0].resultado;
   });
   const servicio = crearServicioComprasPlay({
-    play, db, claveCustodia: clave, verificarSesion, verificarPubSub, suscripcion,
+    play, db, claveCustodia, verificarSesion, verificarPubSub, suscripcion,
   });
-  return crearManejadorPlay({ modo: 'licencia', servicio, verificarSesion, secretoTrabajador });
+  return crearManejadorPlay({
+    modo: 'licencia', servicio, verificarSesion, secretoTrabajador,
+    comprobarPreparacion: async () => await comprobarPuertaPlay(sql) &&
+      Boolean(await obtenerAcceso(AbortSignal.timeout(4000))),
+  });
 }
 
 let handler: ReturnType<typeof configurar> | undefined;

@@ -7,6 +7,7 @@ import { crearPlayGoogle } from '../supabase/functions/_shared/play_billing/goog
 import { crearManejadorPlay } from '../supabase/functions/_shared/play_billing/http.mjs';
 import { crearPersistenciaPlay } from '../supabase/functions/_shared/play_billing/persistencia.mjs';
 import { crearServicioComprasPlay } from '../supabase/functions/_shared/play_billing/servicio.mjs';
+import { comprobarPuertaPlay } from '../supabase/functions/_shared/play_billing/preparacion.mjs';
 
 const [ruta, archivo] = Deno.args;
 assert(ruta && archivo, 'Indica el estado de Supabase local y una ficha sintética nueva');
@@ -20,6 +21,12 @@ for (const credencial of [ficha.titular, ficha.lector]) {
   assert(credencial.email.endsWith('@bloque6.cercly.test'));
 }
 const sql = postgres(local.DB_URL, { max: 3, connect_timeout: 5, prepare: false });
+const claveWorker = Deno.env.get('CERCLY_TEST_PLAY_WORKER_PASSWORD') ?? '';
+assert(/^[a-f0-9]{64}$/.test(claveWorker), 'Configura una clave sintética de trabajador de 32 bytes hex');
+const urlWorker = new URL(local.DB_URL);
+urlWorker.username = 'cercly_play_license_login';
+urlWorker.password = claveWorker;
+const sqlWorker = postgres(urlWorker.toString(), { max: 2, connect_timeout: 5, prepare: false });
 const paquete = 'com.cercly.cercly';
 const producto = 'cercly_impulso_8d';
 const recibo = 'licencia-qa-' + randomUUID();
@@ -37,11 +44,12 @@ async function post(ruta: string, datos: object, token = local.ANON_KEY, status 
 }
 
 try {
-  await sql.begin(async tx => {
-    await tx.unsafe('set local role cercly_play_worker');
-    const [fila] = await tx.unsafe('select current_user as rol');
-    assert.equal(fila.rol, 'cercly_play_worker');
-  });
+  const [cola] = await sql`select exists(select 1 from cercly_comercial_privado.play_trabajos
+    where estado='en_cola') as ocupada`;
+  assert.equal(cola.ocupada, false, 'La prueba requiere una cola sintética vacía y una clave de custodia nueva');
+  assert.equal(await comprobarPuertaPlay(sql), false);
+  assert.equal(await comprobarPuertaPlay(sqlWorker), true);
+  console.log('PASS · PostgreSQL confirma el LOGIN de mínimo privilegio y rechaza el LOGIN genérico');
   const titular = await post('/auth/v1/token?grant_type=password', ficha.titular);
   const lector = await post('/auth/v1/token?grant_type=password', ficha.lector);
   const rpc = (nombre: string, args = {}, cuenta = titular, status = 200) =>
@@ -90,18 +98,19 @@ try {
       });
     },
   });
-  const db = crearPersistenciaPlay((op: string, args: unknown[]) => sql.begin(async transaccion => {
-    await transaccion.unsafe('set local role cercly_play_worker');
-    const [fila] = await transaccion.unsafe(
-      'select cercly_comercial_privado.play_puerta_invocar($1::text,$2::text::jsonb) as resultado',
-      [op, JSON.stringify(args)],
-    );
-    return fila.resultado;
-  }).catch((error: { code?: string; name?: string }) => {
-    // La prueba solo expone códigos, nunca parámetros o detalle de PostgreSQL.
-    console.error('Operación local fallida', op, error.code ?? error.name ?? 'desconocido');
-    throw error;
-  }));
+  const db = crearPersistenciaPlay(async (op: string, args: unknown[]) => {
+    try {
+      const [fila] = await sqlWorker.unsafe(
+        'select cercly_comercial_privado.play_puerta_invocar($1::text,$2::text::jsonb) as resultado',
+        [op, JSON.stringify(args)],
+      );
+      return fila.resultado;
+    } catch (error) {
+      const fallo = error as { code?: string; name?: string };
+      console.error('Operación local fallida', op, fallo.code ?? fallo.name ?? 'desconocido');
+      throw error;
+    }
+  });
   const servicio = crearServicioComprasPlay({ play, db, claveCustodia:randomBytes(32),
     verificarSesion, verificarPubSub:async (credencial:string) => credencial === 'oidc-sintetico', suscripcion });
   const handler = crearManejadorPlay({ modo:'sintetico', servicio, verificarSesion, secretoTrabajador:trabajador });
@@ -146,5 +155,5 @@ try {
   assert.equal(oferta.activa,true);
   console.log('PASS · Voided simulado revoca solo el derecho y conserva la promoción orgánica');
 } finally {
-  await sql.end({timeout:2});
+  await Promise.all([sql.end({timeout:2}), sqlWorker.end({timeout:2})]);
 }
