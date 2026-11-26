@@ -9,6 +9,7 @@ import '../../../sky/sky_theme.dart';
 import '../../establecimientos/models/establecimiento_publico_model.dart';
 import '../../establecimientos/services/establecimiento_publico_service.dart';
 import '../../promociones/models/promocion_destacada_model.dart';
+import '../../promociones/services/promociones_destacadas_publicas_service.dart';
 
 typedef CargarPromocionesExplorar =
     Future<List<PromocionDestacadaModel>> Function();
@@ -17,8 +18,19 @@ class PromocionesExplorar extends StatefulWidget {
   const PromocionesExplorar({
     required this.establecimientos,
     required this.onEstablecimiento,
-    required this.onVerTodas,
-    required this.cargarPromociones,
+    this.onVerTodas,
+    this.onOferta,
+    this.validarPatrocinio,
+    this.titulo = 'Promociones destacadas',
+    this.visible = true,
+    this.categoriaId,
+    this.subcategoriaId,
+    this.busqueda,
+    this.cargarPromociones,
+    this.patrocinioRemoto = false,
+    this.superficie = 'inicio',
+    this.ciudad = 'Tulcán',
+    this.provincia = 'Carchi',
     this.revisionRecarga = 0,
     this.resolverEstablecimiento,
     this.latitudUsuario,
@@ -29,8 +41,15 @@ class PromocionesExplorar extends StatefulWidget {
 
   final List<EstablecimientoPublicoModel> establecimientos;
   final ValueChanged<EstablecimientoPublicoModel> onEstablecimiento;
-  final VoidCallback onVerTodas;
-  final CargarPromocionesExplorar cargarPromociones;
+  final VoidCallback? onVerTodas;
+  final void Function(EstablecimientoPublicoModel, String)? onOferta;
+  final Future<bool> Function(String asignacionId)? validarPatrocinio;
+  final String titulo;
+  final bool visible;
+  final String? categoriaId, subcategoriaId, busqueda;
+  final CargarPromocionesExplorar? cargarPromociones;
+  final bool patrocinioRemoto;
+  final String superficie, ciudad, provincia;
 
   /// Cambia exclusivamente cuando se solicita una recarga explicita.
   final int revisionRecarga;
@@ -44,20 +63,38 @@ class PromocionesExplorar extends StatefulWidget {
   State<PromocionesExplorar> createState() => _PromocionesExplorarState();
 }
 
-class _PromocionesExplorarState extends State<PromocionesExplorar> {
+class _PromocionesExplorarState extends State<PromocionesExplorar>
+    with WidgetsBindingObserver {
   List<PromocionDestacadaModel> _promociones = const [];
   bool _cargando = false;
   bool _error = false;
   int _version = 0;
   Timer? _temporizadorGps;
+  Timer? _vigencia;
+  bool _enPrimerPlano = true;
+  late final _catalogo = PromocionesDestacadasPublicasService();
+
+  bool get _validacionRemota =>
+      widget.patrocinioRemoto || widget.validarPatrocinio != null;
   String? _abriendoId;
 
-  Future<void> _abrir(String id) async {
+  Future<void> _abrir(PromocionDestacadaModel promocion) async {
+    final id = promocion.establecimientoId;
     // Una única navegación pendiente, incluso si varias promociones pertenecen
     // al mismo negocio. Revalidar evita abrir una ficha retirada desde la carga.
     if (_abriendoId != null) return;
     setState(() => _abriendoId = id);
     try {
+      final asignacion = promocion.asignacionId;
+      final validar =
+          widget.validarPatrocinio ??
+          (widget.patrocinioRemoto ? _catalogo.sigueVisible : null);
+      final version = _version;
+      if (asignacion != null &&
+          (validar == null || !await validar(asignacion))) {
+        if (mounted) _cargar();
+        return;
+      }
       final resolver = widget.resolverEstablecimiento;
       final establecimiento = resolver != null
           ? await resolver(id)
@@ -66,7 +103,14 @@ class _PromocionesExplorarState extends State<PromocionesExplorar> {
               latitudUsuario: widget.latitudUsuario,
               longitudUsuario: widget.longitudUsuario,
             );
-      if (!mounted) return;
+      if (!mounted || version != _version || !widget.visible) return;
+      if (asignacion != null &&
+          (!promocion.patrocinioVigenteEn(DateTime.now()) ||
+              !await validar!(asignacion))) {
+        if (mounted) _cargar();
+        return;
+      }
+      if (!mounted || version != _version || !widget.visible) return;
       if (establecimiento == null) {
         ScaffoldMessenger.of(context).showSnackBar(
           const SnackBar(
@@ -76,7 +120,17 @@ class _PromocionesExplorarState extends State<PromocionesExplorar> {
           ),
         );
       } else {
-        widget.onEstablecimiento(establecimiento);
+        if (asignacion != null && widget.onOferta != null) {
+          if (establecimiento.promociones.any(
+            (item) => item.id == promocion.id,
+          )) {
+            widget.onOferta!(establecimiento, promocion.id);
+          } else {
+            _cargar();
+          }
+        } else {
+          widget.onEstablecimiento(establecimiento);
+        }
       }
     } catch (_) {
       if (mounted) {
@@ -96,6 +150,7 @@ class _PromocionesExplorarState extends State<PromocionesExplorar> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     UgcService.cambios.addListener(_cambioUgc);
     _cargar();
   }
@@ -103,6 +158,11 @@ class _PromocionesExplorarState extends State<PromocionesExplorar> {
   @override
   void didUpdateWidget(covariant PromocionesExplorar oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (oldWidget.visible != widget.visible) {
+      _cargar();
+      return;
+    }
+    if (!widget.visible) return;
     // La lista de establecimientos complementa las tarjetas y no requiere
     // consultar nuevamente campañas patrocinadas.
     final gpsAntes =
@@ -121,15 +181,21 @@ class _PromocionesExplorarState extends State<PromocionesExplorar> {
     // Cambio de radio, origen de datos y concesión/revocación de GPS:
     // actualizar inmediatamente, sin reutilizar una posición obsoleta.
     if (cambioRadio ||
+        oldWidget.categoriaId != widget.categoriaId ||
+        oldWidget.subcategoriaId != widget.subcategoriaId ||
+        oldWidget.ciudad != widget.ciudad ||
+        oldWidget.provincia != widget.provincia ||
         cambioCargador ||
         oldWidget.revisionRecarga != widget.revisionRecarga ||
         (cambioGps && gpsAntes != gpsAhora)) {
       _temporizadorGps?.cancel();
+      _vigencia?.cancel();
       ++_version;
       _cargar();
-    } else if (cambioGps) {
+    } else if (cambioGps || oldWidget.busqueda != widget.busqueda) {
       // Invalida la petición pendiente ahora, no tras el debounce.
       _temporizadorGps?.cancel();
+      _vigencia?.cancel();
       ++_version;
       setState(() {
         _promociones = const [];
@@ -148,7 +214,19 @@ class _PromocionesExplorarState extends State<PromocionesExplorar> {
   }
 
   @override
+  void didChangeAppLifecycleState(AppLifecycleState estado) {
+    if (!_validacionRemota) return;
+    final activo = estado == AppLifecycleState.resumed;
+    if (_enPrimerPlano != activo) {
+      _enPrimerPlano = activo;
+      _cargar();
+    }
+  }
+
+  @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    _vigencia?.cancel();
     UgcService.cambios.removeListener(_cambioUgc);
     _temporizadorGps?.cancel();
     ++_version;
@@ -157,24 +235,43 @@ class _PromocionesExplorarState extends State<PromocionesExplorar> {
 
   Future<void> _cargar() async {
     _temporizadorGps?.cancel();
+    _vigencia?.cancel();
     final version = ++_version;
     _promociones = const [];
     _error = false;
 
     if (mounted) {
-      setState(() => _cargando = true);
+      setState(() => _cargando = widget.visible && _enPrimerPlano);
     } else {
       _cargando = true;
     }
 
+    if (!widget.visible || !_enPrimerPlano) return;
+
     try {
-      final promociones = await widget.cargarPromociones();
+      final conGps =
+          widget.latitudUsuario != null && widget.longitudUsuario != null;
+      final promociones =
+          await (widget.cargarPromociones?.call() ??
+              _catalogo.listarVigentes(
+                superficie: widget.superficie,
+                latitudUsuario: widget.latitudUsuario,
+                longitudUsuario: widget.longitudUsuario,
+                radioMaximoMetros: conGps ? widget.radioMaximoMetros : null,
+                ciudad: conGps ? null : widget.ciudad,
+                provincia: conGps ? null : widget.provincia,
+                categoriaId: widget.categoriaId,
+                subcategoriaId: widget.subcategoriaId,
+                busqueda: widget.busqueda,
+                limite: widget.superficie == 'inicio' ? 8 : 20,
+              ));
 
       if (!mounted || version != _version) return;
       setState(() {
         _promociones = promociones;
         _cargando = false;
       });
+      if (_validacionRemota) _programarValidacion(promociones);
     } catch (_) {
       if (!mounted || version != _version) return;
       setState(() {
@@ -182,6 +279,18 @@ class _PromocionesExplorarState extends State<PromocionesExplorar> {
         _cargando = false;
       });
     }
+  }
+
+  void _programarValidacion(List<PromocionDestacadaModel> promociones) {
+    final ahora = DateTime.now();
+    var espera = const Duration(seconds: 30);
+    for (final promocion in promociones) {
+      final resta = promocion.vencePatrocinio?.difference(ahora);
+      if (resta != null && resta > Duration.zero && resta < espera) {
+        espera = resta;
+      }
+    }
+    _vigencia = Timer(espera, _cargar);
   }
 
   EstablecimientoPublicoModel? _establecimientoCargado(String id) {
@@ -215,9 +324,7 @@ class _PromocionesExplorarState extends State<PromocionesExplorar> {
 
     final ahora = DateTime.now();
     final promociones = _promociones
-        .where(
-          (promocion) => promocion.activa && promocion.estaVigenteEn(ahora),
-        )
+        .where((promocion) => promocion.patrocinioVigenteEn(ahora))
         .toList(growable: false);
 
     if (promociones.isEmpty) return const SizedBox.shrink();
@@ -232,7 +339,7 @@ class _PromocionesExplorarState extends State<PromocionesExplorar> {
             const SizedBox(width: 5),
             Expanded(
               child: Text(
-                'Promociones destacadas',
+                widget.titulo,
                 style: TextStyle(
                   color: sky.text,
                   fontSize: 18,
@@ -242,26 +349,30 @@ class _PromocionesExplorarState extends State<PromocionesExplorar> {
                 ),
               ),
             ),
-            TextButton(
-              key: const Key('ver-todas-promociones'),
-              onPressed: widget.onVerTodas,
-              style: TextButton.styleFrom(
-                foregroundColor: sky.primary,
-                padding: const EdgeInsets.symmetric(horizontal: 4),
-                visualDensity: VisualDensity.compact,
+            if (widget.onVerTodas != null)
+              TextButton(
+                key: const Key('ver-todas-promociones'),
+                onPressed: widget.onVerTodas,
+                style: TextButton.styleFrom(
+                  foregroundColor: sky.primary,
+                  padding: const EdgeInsets.symmetric(horizontal: 4),
+                  visualDensity: VisualDensity.compact,
+                ),
+                child: const Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(
+                      'Ver todas',
+                      style: TextStyle(
+                        fontSize: 12,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                    SizedBox(width: 2),
+                    Icon(Icons.chevron_right_rounded, size: 17),
+                  ],
+                ),
               ),
-              child: const Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Text(
-                    'Ver todas',
-                    style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700),
-                  ),
-                  SizedBox(width: 2),
-                  Icon(Icons.chevron_right_rounded, size: 17),
-                ],
-              ),
-            ),
           ],
         ),
         const SizedBox(height: 8),
@@ -284,9 +395,7 @@ class _PromocionesExplorarState extends State<PromocionesExplorar> {
                 establecimiento: establecimiento,
                 promocion: promocion,
                 cargando: _abriendoId == promocion.establecimientoId,
-                onTap: _abriendoId != null
-                    ? null
-                    : () => _abrir(promocion.establecimientoId),
+                onTap: _abriendoId != null ? null : () => _abrir(promocion),
               );
             },
           ),

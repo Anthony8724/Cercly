@@ -175,7 +175,8 @@ def main():
         )]
         play = ROOT / 'supabase/migrations/20261125214746_monetizacion_play_verificacion_local.sql'
         panel = ROOT / 'supabase/migrations/20261125215900_monetizacion_panel_resumen.sql'
-        posteriores = forward + [ugc] + comerciales + [play, panel]
+        patrocinio = ROOT / 'supabase/migrations/20261126001850_monetizacion_patrocinios.sql'
+        posteriores = forward + [ugc] + comerciales + [play, panel, patrocinio]
         if any(not p.is_file() for p in pending + posteriores):
             raise RuntimeError('Falta una migración revisada del manifiesto')
         if any(p.name > pending_names[-1] and p not in posteriores for p in migrations):
@@ -382,7 +383,7 @@ select jsonb_build_object(
 """
         audits_before_suites = sql('audits-before-suites', audit_integrity_query)
         for path in sorted((ROOT / 'supabase/tests').glob('*test.sql')):
-            if path.name in ('ugc_play_test.sql', 'monetizacion_planes_test.sql'):
+            if path.name in ('ugc_play_test.sql', 'monetizacion_planes_test.sql', 'monetizacion_patrocinios_test.sql'):
                 continue  # Se ejecutan tras sus respectivas migraciones.
             if args.restored_verification and path.name not in (
                     'auth_access_test.sql', 'security_access_test.sql',
@@ -415,11 +416,18 @@ select jsonb_build_object(
             sql(path.stem, path.read_text(), tap=True, user='supabase_admin')
             if before_suites != sql('data-after-commercial-tests', integrity_query):
                 raise RuntimeError('La suite comercial modificó datos fuera de rollback')
-            probar_compras_concurrentes(sql)
             antes_play = sql('data-before-play', integrity_query)
             sql(play.stem, play.read_text())
             if antes_play != sql('data-after-play-migration', integrity_query):
                 raise RuntimeError('La migración Play modificó datos preexistentes de Auth/public')
+            sql(patrocinio.stem, patrocinio.read_text())
+            if antes_play != sql('data-after-sponsorship-migration', integrity_query):
+                raise RuntimeError('Patrocinios modificó datos preexistentes de Auth/public')
+            path = ROOT / 'supabase/tests/monetizacion_patrocinios_test.sql'
+            sql(path.stem, path.read_text(), tap=True, user='supabase_admin')
+            if before_suites != sql('data-after-sponsorship-tests', integrity_query):
+                raise RuntimeError('Patrocinios modificó datos fuera de rollback')
+            probar_compras_concurrentes(sql)
             play_tests = subprocess.run(
                 ['node', '--test', 'scripts/test_play_billing_local.mjs'], cwd=ROOT,
                 env={**env, 'CERCLY_SQL_TEST_CONTAINER': name},
@@ -508,6 +516,85 @@ select
     if resultado.strip() != '1|1|1':
         raise RuntimeError('La carrera no conservó un derecho, una compra aplicada y una incompatible')
     print('Compras concurrentes: espera advisory observada, 1 derecho, 1 aplicada, 1 incompatible: PASS', flush=True)
+
+    administrador = 'a5100000-0000-4000-8000-000000000002'
+    promo_a = 'a5400000-0000-4000-8000-000000000001'
+    promo_b = 'a5400000-0000-4000-8000-000000000002'
+    clave_a = 'a5500000-0000-4000-8000-000000000001'
+    clave_b = 'a5500000-0000-4000-8000-000000000002'
+
+    def identidad(actor):
+        return f"""
+select set_config('request.jwt.claim.sub','{actor}',true);
+select set_config('request.jwt.claims','{{"sub":"{actor}","session_id":"{actor}"}}',true);
+"""
+
+    sql('sponsorship-race-fixture', f"""
+begin;
+insert into auth.users(id,email,raw_user_meta_data)
+values ('{administrador}','moderador@patrocinio.cercly.test','{{}}');
+insert into auth.sessions(id,user_id,created_at) values ('{administrador}','{administrador}',now());
+update public.usuarios set rol='administrador' where id='{administrador}';
+{identidad(usuario)}
+select public.ugc_aceptar_normas(version,huella) from cercly_ugc_privado.normas where vigente;
+insert into public.promociones(id,establecimiento_id,titulo,fecha_inicio,fecha_fin,radio_alerta_metros)
+select p,'{comercio}','Oferta concurrente',now()-interval '1 day',now()+interval '1 day',100
+from unnest(array['{promo_a}','{promo_b}']::uuid[]) p;
+commit;
+""", user='supabase_admin')
+
+    def carrera(nombre, actor, sentencia, esperar=False):
+        return sql(nombre, f"""
+begin;
+set local application_name = '{nombre}';
+set local role authenticated;
+{identidad(actor)}
+{sentencia}
+{'select pg_sleep(5);' if esperar else ''}
+commit;
+""", user='supabase_admin')
+
+    reservar = f"select public.monetizacion_reservar_promocion('{comercio}','{promo_a}','{clave_a}');"
+    conflicto = f"""
+do $$ begin
+  perform public.monetizacion_reservar_promocion('{comercio}','{promo_b}','{clave_b}');
+  raise exception 'La segunda reserva no debía ocupar cupo';
+exception when sqlstate 'PT409' then
+  raise notice 'Segunda reserva rechazada por cupo';
+end $$;
+"""
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        primera = pool.submit(carrera, 'sponsorship-race-a', usuario, reservar, True)
+        esperar_estado('sponsorship-race-a', 'PgSleep')
+        segunda = pool.submit(carrera, 'sponsorship-race-b', usuario, conflicto)
+        esperar_estado('sponsorship-race-b', 'advisory')
+        id_campana = re.findall(r'^[0-9a-f-]{36}$', primera.result(), re.M)[-1]
+        segunda.result()
+
+    revision = sql('sponsorship-race-revision', f"""
+select revision_id from cercly_comercial_privado.asignaciones where id='{id_campana}';
+""").strip()
+    aprobar = f"""
+select public.patrocinio_admin_decidir(
+  '{id_campana}','{revision}','aprobar','Decisión concurrente sintética');
+"""
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        primera = pool.submit(carrera, 'sponsorship-approve-a', administrador, aprobar, True)
+        esperar_estado('sponsorship-approve-a', 'PgSleep')
+        segunda = pool.submit(carrera, 'sponsorship-approve-b', administrador, aprobar)
+        esperar_estado('sponsorship-approve-b', 'advisory')
+        primera.result()
+        segunda.result()
+    resultado = sql('sponsorship-race-result', f"""
+select (select count(*) from cercly_comercial_privado.asignaciones
+        where establecimiento_id='{comercio}' and estado='publicada'),
+       (select count(*) from cercly_comercial_privado.auditoria
+        where entidad_id='{id_campana}' and accion='revision_promocion' and estado='publicada'),
+       (select count(*) from public.monetizacion_promociones_vigentes('{comercio}'));
+""")
+    if resultado.strip() != '1|1|1':
+        raise RuntimeError('La carrera de patrocinio no conservó un único consumo y publicación')
+    print('Patrocinios concurrentes: esperas advisory observadas, 1 consumo, 1 aprobación, 1 publicación: PASS', flush=True)
 
 
 if __name__ == '__main__':

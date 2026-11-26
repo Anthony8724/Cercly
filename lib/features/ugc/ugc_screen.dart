@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 
+import '../promociones/widgets/patrocinios_admin.dart';
 import 'ugc_service.dart';
 import 'ugc_widgets.dart';
 
@@ -55,33 +56,9 @@ class _UgcScreenState extends State<UgcScreen> {
   }
 
   Future<void> _revisar(Map<String, dynamic> d, String estado) async {
-    var texto = '';
-    final motivo = await showDialog<String>(
-      context: context,
-      builder: (dialog) => AlertDialog(
-        title: Text('Decisión: $estado'),
-        content: TextField(
-          onChanged: (value) => texto = value,
-          maxLength: 500,
-          decoration: const InputDecoration(
-            labelText: 'Motivo (mínimo 10 caracteres)',
-          ),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(dialog),
-            child: const Text('Cancelar'),
-          ),
-          FilledButton(
-            onPressed: () {
-              if (texto.trim().length >= 10) {
-                Navigator.pop(dialog, texto.trim());
-              }
-            },
-            child: const Text('Confirmar'),
-          ),
-        ],
-      ),
+    final motivo = await pedirMotivoModeracion(
+      context,
+      titulo: 'Decisión: $estado',
     );
     if (motivo != null) {
       await _accion(() => _api.revisar(d['id'] as String, estado, motivo));
@@ -109,6 +86,7 @@ class _UgcScreenState extends State<UgcScreen> {
                   },
             child: const Text('Leer normas de publicación'),
           ),
+        if (widget.administracion) const PatrociniosAdmin(),
         if (widget.administracion)
           DropdownButton<String>(
             value: _estado,

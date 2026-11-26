@@ -272,6 +272,7 @@ class _AuthGateState extends State<AuthGate> {
 
     return NavegacionPrincipalScreen(
       terceraOpcionBuilder: terceraOpcionBuilder,
+      patrocinioRemoto: true,
       terceraOpcionLabel: etiqueta,
       terceraOpcionIcon: icono,
       terceraOpcionSelectedIcon: iconoSeleccionado,

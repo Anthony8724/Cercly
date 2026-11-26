@@ -234,3 +234,37 @@ class _DenunciarScreenState extends State<DenunciarScreen> {
     ),
   );
 }
+
+Future<String?> pedirMotivoModeracion(
+  BuildContext context, {
+  required String titulo,
+  int maximo = 500,
+}) {
+  var texto = '';
+  return showDialog<String>(
+    context: context,
+    useRootNavigator: false,
+    builder: (dialog) => AlertDialog(
+      title: Text(titulo),
+      content: TextField(
+        onChanged: (value) => texto = value,
+        maxLength: maximo,
+        decoration: const InputDecoration(
+          labelText: 'Motivo (mínimo 10 caracteres)',
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(dialog),
+          child: const Text('Cancelar'),
+        ),
+        FilledButton(
+          onPressed: () {
+            if (texto.trim().length >= 10) Navigator.pop(dialog, texto.trim());
+          },
+          child: const Text('Confirmar'),
+        ),
+      ],
+    ),
+  );
+}

@@ -5,12 +5,14 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 
 import '../../../sky/sky_theme.dart';
+import '../../../shared/solicitud_comercial.dart';
 import '../../auth/screens/account_mode_selector.dart';
 import '../../establecimientos/models/establecimiento_model.dart';
 import '../../establecimientos/screens/mis_negocios_screen.dart';
 import '../../establecimientos/screens/panel_establecimiento_screen.dart';
 import '../../promociones/models/promocion_model.dart';
 import '../../promociones/screens/promociones_establecimiento_screen.dart';
+import '../../promociones/widgets/patrocinios_propietario.dart';
 import '../models/panel_propietario.dart';
 import '../services/panel_propietario_repository.dart';
 
@@ -234,18 +236,6 @@ class _PanelPropietarioScreenState extends State<PanelPropietarioScreen>
     }
   }
 
-  String _uuidSolicitud() {
-    final random = Random.secure();
-    final bytes = List.generate(16, (_) => random.nextInt(256));
-    bytes[6] = (bytes[6] & 15) | 64;
-    bytes[8] = (bytes[8] & 63) | 128;
-    final hex = bytes
-        .map((byte) => byte.toRadixString(16).padLeft(2, '0'))
-        .join();
-    return '${hex.substring(0, 8)}-${hex.substring(8, 12)}-'
-        '${hex.substring(12, 16)}-${hex.substring(16, 20)}-${hex.substring(20)}';
-  }
-
   Future<void> _preparar(
     EstablecimientoModel negocio,
     PlanComercial plan,
@@ -255,7 +245,7 @@ class _PanelPropietarioScreenState extends State<PanelPropietarioScreen>
     }
     final repo = _repo;
     final clave = (negocio.id, plan.codigo);
-    final solicitud = _solicitudes.putIfAbsent(clave, _uuidSolicitud);
+    final solicitud = _solicitudes.putIfAbsent(clave, nuevaSolicitudComercial);
     setState(() => _enviando = true);
     try {
       await repo.prepararPrueba(negocio.id, plan.codigo, solicitud);
@@ -492,7 +482,17 @@ class _PanelPropietarioScreenState extends State<PanelPropietarioScreen>
             ),
           ],
         ),
-        _resumenWidget((resumen) => _Campanas(resumen, _promociones!)),
+        _resumenWidget(
+          (resumen) => widget.usuarioId == null
+              ? _Campanas(resumen, _promociones!)
+              : PatrociniosPropietario(
+                  key: ValueKey(negocio.id),
+                  negocioId: negocio.id,
+                  derecho: resumen.derecho,
+                  promociones: _promociones!,
+                  alCambiar: () => setState(() => _cargarNegocio(negocio.id)),
+                ),
+        ),
       ],
       _ => [
         FutureBuilder(
