@@ -7,6 +7,7 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 
 import '../models/configuracion_alertas_proximidad.dart';
 import 'production_geofencing_service.dart';
+import 'proximidad_validada_service.dart';
 
 abstract interface class PreferenciasAlertasProximidadRepository {
   Stream<ConfiguracionAlertasProximidad> get cambios;
@@ -16,10 +17,15 @@ abstract interface class PreferenciasAlertasProximidadRepository {
   Future<void> guardar(ConfiguracionAlertasProximidad configuracion);
 }
 
+class ErrorSincronizacionAlertasProximidad implements Exception {
+  const ErrorSincronizacionAlertasProximidad();
+}
+
 class PreferenciasAlertasProximidadLocal
     implements PreferenciasAlertasProximidadRepository {
   PreferenciasAlertasProximidadLocal({String? Function()? usuarioId})
-    : _usuarioId = usuarioId ?? _usuarioActual;
+    : _sincronizar = usuarioId == null,
+      _usuarioId = usuarioId ?? _usuarioActual;
 
   static const _claveConfiguracion = 'cercly.alertas_proximidad.config.v2';
   static const _claveActivas = 'cercly.alertas_proximidad.activas.v1';
@@ -27,6 +33,8 @@ class PreferenciasAlertasProximidadLocal
   static final StreamController<ConfiguracionAlertasProximidad> _cambios =
       StreamController<ConfiguracionAlertasProximidad>.broadcast();
   final String? Function() _usuarioId;
+  final bool _sincronizar;
+  static const _bajaPendiente = 'cercly.alertas_proximidad.baja_servidor.v1';
 
   static String? _usuarioActual() {
     try {
@@ -120,6 +128,17 @@ class PreferenciasAlertasProximidadLocal
 
     final preferencias = await SharedPreferences.getInstance();
     final usuario = _usuarioId();
+    final sincronizar = _sincronizar && usuario != null;
+    if (configuracion.activadas && sincronizar) {
+      try {
+        await ProximidadValidadaService().configurarRadar(configuracion);
+        if (_usuarioId() != usuario) {
+          throw const ErrorSincronizacionAlertasProximidad();
+        }
+      } catch (_) {
+        throw const ErrorSincronizacionAlertasProximidad();
+      }
+    }
     if (!configuracion.activadas) {
       if (ProductionGeofencingService.enabledBuild) {
         try {
@@ -156,10 +175,35 @@ class PreferenciasAlertasProximidadLocal
       await preferencias.setBool(_claveActivas, configuracion.activadas);
     }
     _cambios.add(configuracion);
+    if (sincronizar) {
+      final clave = '$_bajaPendiente.$usuario';
+      if (configuracion.activadas) {
+        await preferencias.remove(clave);
+      } else {
+        await preferencias.setBool(clave, true);
+        await sincronizarBajaPendiente();
+      }
+    }
     if (ProductionGeofencingService.stagingBuild && usuario != null) {
       // Push the latest frequency and quiet-hours preferences to Android's
       // durable geofence ledger immediately; no app restart is required.
       await ProductionGeofencingService().prepareHistory();
+    }
+  }
+
+  Future<void> sincronizarBajaPendiente() async {
+    final usuario = _usuarioId();
+    if (!_sincronizar || usuario == null) return;
+    final preferencias = await SharedPreferences.getInstance();
+    final clave = '$_bajaPendiente.$usuario';
+    if (preferencias.getBool(clave) != true) return;
+    final actual = await cargar();
+    if (actual.activadas || _usuarioId() != usuario) return;
+    try {
+      await ProximidadValidadaService().configurarRadar(actual);
+      await preferencias.remove(clave);
+    } catch (_) {
+      // Primero se aplica la baja local. Se reintenta al volver a la app.
     }
   }
 

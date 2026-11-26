@@ -8,21 +8,20 @@ import java.net.URL
 internal class GeofenceRpcClient(
     private val baseUrl: String,
     private val publicKey: String,
-    private val staging: Boolean = false,
+    private val localQa: Boolean = false,
     private val connect: (URL) -> HttpURLConnection = { it.openConnection() as HttpURLConnection },
 ) {
     fun post(name: String, body: String, accessToken: String): String {
-        val expected = if (staging) "https://dlajxviqhkdcqnmczhvr.supabase.co"
-            else "https://aimubazregckmjchnszf.supabase.co"
-        require(baseUrl == expected)
+        require(localQa && baseUrl == "http://127.0.0.1:54321")
         require(publicKey.startsWith("sb_publishable_"))
-        require(name == "reservar_promocion_geofencing" || name == "finalizar_reserva_geofencing")
+        require(name in setOf("reservar_promocion_geofencing", "proximidad_autorizar_presentacion",
+            "finalizar_reserva_geofencing"))
         require(accessToken.isNotBlank() && '\n' !in accessToken && '\r' !in accessToken)
         val connection = connect(URL("$baseUrl/rest/v1/rpc/$name"))
         try {
             connection.requestMethod = "POST"
-            connection.connectTimeout = 2000
-            connection.readTimeout = 2500
+            connection.connectTimeout = 1200
+            connection.readTimeout = 1400
             connection.instanceFollowRedirects = false
             connection.doOutput = true
             connection.setRequestProperty("apikey", publicKey)
@@ -30,10 +29,12 @@ internal class GeofenceRpcClient(
             connection.setRequestProperty("Content-Type", "application/json")
             connection.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
             require(connection.responseCode in 200..299)
+            val deadline = System.nanoTime() + 2_000_000_000L
             val bytes = connection.inputStream.use { input ->
                 val output = ByteArrayOutputStream()
                 val buffer = ByteArray(2048)
                 while (true) {
+                    require(System.nanoTime() < deadline)
                     val count = input.read(buffer)
                     if (count < 0) break
                     output.write(buffer, 0, count)

@@ -7,7 +7,8 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 import '../../establecimientos/models/establecimiento_publico_model.dart';
 import '../../establecimientos/services/establecimiento_publico_service.dart';
 import '../../explorar/screens/detalle_establecimiento_screen.dart';
-import '../../promociones/services/promocion_publica_service.dart';
+import '../services/preferencias_alertas_proximidad.dart';
+import '../services/proximidad_validada_service.dart';
 import '../controllers/monitor_proximidad_controller.dart';
 import '../services/production_geofencing_service.dart';
 import '../services/session_notification_barrier.dart';
@@ -40,6 +41,8 @@ class _MonitorProximidadAppState extends State<MonitorProximidadApp>
   late final FcmPushService _pushService =
       widget.pushService ?? FcmPushService.shared;
   StreamSubscription<AuthState>? _authSubscription;
+  final _abriendo = <String>{};
+  final _proximidad = ProximidadValidadaService();
   static const _geofenceChannel = MethodChannel(
     ProductionGeofencingService.channelName,
   );
@@ -51,6 +54,7 @@ class _MonitorProximidadAppState extends State<MonitorProximidadApp>
         widget.controller ??
         MonitorProximidadController(
           alAbrirEstablecimiento: _abrirEstablecimiento,
+          alAbrirPromocion: _abrirPromocionVerificada,
         );
     WidgetsBinding.instance.addObserver(this);
     _authSubscription = Supabase.instance.client.auth.onAuthStateChange.listen((
@@ -121,6 +125,7 @@ class _MonitorProximidadAppState extends State<MonitorProximidadApp>
       }
     }
     if (!mounted) return;
+    unawaited(PreferenciasAlertasProximidadLocal().sincronizarBajaPendiente());
     await _controller.iniciar();
     if (ProductionGeofencingService.enabledBuild) {
       await ProductionGeofencingService().synchronize(automatic: true);
@@ -133,16 +138,11 @@ class _MonitorProximidadAppState extends State<MonitorProximidadApp>
     if (args is Map) {
       final promotionId = args['promotionId'];
       final establishmentId = args['establishmentId'];
-      if (promotionId is String && establishmentId is String) {
-        await _abrirPromocionPush(
-          FcmPromotionMessage(
-            eventId: promotionId,
-            promotionId: promotionId,
-            establishmentId: establishmentId,
-            title: 'Promoción cercana',
-            body: '',
-          ),
-        );
+      final sesionId = args['sessionId'];
+      if (promotionId is String &&
+          establishmentId is String &&
+          sesionId is String) {
+        await _abrirPromocionVerificada(promotionId, establishmentId, sesionId);
       }
     } else if (args is String) {
       await _abrirEstablecimiento(args);
@@ -164,15 +164,18 @@ class _MonitorProximidadAppState extends State<MonitorProximidadApp>
     }
   }
 
-  Future<void> _abrirEstablecimiento(String id) async {
+  Future<void> _abrirEstablecimiento(
+    String id, {
+    bool Function()? vigente,
+  }) async {
     try {
       await WidgetsBinding.instance.endOfFrame;
-      if (!mounted) return;
+      if (!mounted || vigente?.call() == false) return;
       final cargar =
           widget.cargarEstablecimiento ??
           EstablecimientoPublicoService().obtenerPorId;
       final establecimiento = await cargar(id);
-      if (!mounted) return;
+      if (!mounted || vigente?.call() == false) return;
       if (establecimiento == null) {
         ScaffoldMessenger.of(context).showSnackBar(
           const SnackBar(
@@ -188,7 +191,7 @@ class _MonitorProximidadAppState extends State<MonitorProximidadApp>
         ),
       );
     } catch (_) {
-      if (!mounted) return;
+      if (!mounted || vigente?.call() == false) return;
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
           content: Text(
@@ -199,45 +202,76 @@ class _MonitorProximidadAppState extends State<MonitorProximidadApp>
     }
   }
 
-  Future<void> _abrirPromocionPush(FcmPromotionMessage message) async {
-    try {
-      final promocion = await PromocionPublicaService().obtenerPorId(
-        message.promotionId,
-      );
-      if (!mounted) return;
-      final ahora = DateTime.now();
-      if (promocion == null ||
-          promocion.establecimientoId != message.establishmentId ||
-          !promocion.activa ||
-          promocion.fechaInicio.isAfter(ahora) ||
-          !promocion.fechaFin.isAfter(ahora)) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text('Esta promoción ya no está disponible.'),
-          ),
-        );
-        return;
-      }
-      await _abrirEstablecimiento(promocion.establecimientoId);
-    } catch (_) {
-      if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('No pudimos validar esta promoción.')),
+  Future<void> _abrirPromocionPush(FcmPromotionMessage aviso) async {
+    final sesion = SessionNotificationBarrier.sessionId(
+      Supabase.instance.client.auth.currentSession,
+    );
+    if (sesion != null) {
+      await _abrirPromocionVerificada(
+        aviso.promotionId,
+        aviso.establishmentId,
+        sesion,
       );
     }
   }
 
-  void _mostrarPushEnPrimerPlano(FcmPromotionMessage message) {
-    if (!mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: Text(
-          message.body.isEmpty
-              ? message.title
-              : '${message.title}: ${message.body}',
+  Future<void> _abrirPromocionVerificada(
+    String promocion,
+    String negocio,
+    String sesion,
+  ) async {
+    final auth = Supabase.instance.client.auth;
+    bool vigente() =>
+        !SessionNotificationBarrier.blocked &&
+        SessionNotificationBarrier.sessionId(auth.currentSession) == sesion;
+    final clave = '$sesion|$promocion';
+    if (!vigente() || !_abriendo.add(clave)) return;
+    try {
+      if (!await _proximidad.puedeAbrir(promocion, negocio)) {
+        if (mounted && vigente()) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(
+              content: Text('Esta promoción ya no está disponible.'),
+            ),
+          );
+        }
+        return;
+      }
+      if (mounted && vigente()) {
+        await _abrirEstablecimiento(negocio, vigente: vigente);
+      }
+    } catch (_) {
+      if (mounted && vigente()) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('No pudimos validar esta promoción.')),
+        );
+      }
+    } finally {
+      _abriendo.remove(clave);
+    }
+  }
+
+  void _mostrarPushEnPrimerPlano(FcmPromotionMessage mensaje) {
+    unawaited(_validarPushEnPrimerPlano(mensaje));
+  }
+
+  Future<void> _validarPushEnPrimerPlano(FcmPromotionMessage mensaje) async {
+    try {
+      if (!await _proximidad.puedeAbrir(
+            mensaje.promotionId,
+            mensaje.establishmentId,
+          ) ||
+          !mounted) {
+        return;
+      }
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Tienes una promoción cercana disponible.'),
         ),
-      ),
-    );
+      );
+    } catch (_) {
+      // Ante falta de autorización o red no se presenta contenido.
+    }
   }
 
   @override
@@ -252,6 +286,7 @@ class _MonitorProximidadAppState extends State<MonitorProximidadApp>
   }
 
   Future<void> _reanudarServicios() async {
+    unawaited(PreferenciasAlertasProximidadLocal().sincronizarBajaPendiente());
     try {
       await _pushService.reconcileAfterResume();
     } catch (_) {

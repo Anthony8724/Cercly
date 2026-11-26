@@ -11,7 +11,7 @@ import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 
 class GeofenceRpcClientTest {
-    private val base = "https://aimubazregckmjchnszf.supabase.co"
+    private val base = "http://127.0.0.1:54321"
     private class Fake(url: URL, private val status: Int, private val response: String) : HttpURLConnection(url) {
         val headers = mutableMapOf<String, String>()
         val sent = ByteArrayOutputStream()
@@ -26,7 +26,7 @@ class GeofenceRpcClientTest {
     }
     @Test fun authenticatedReservationUsesPostAndBearer() {
         lateinit var fake: Fake
-        val client = GeofenceRpcClient(base, "sb_publishable_test") { url -> Fake(url, 200, "[{}]").also { fake = it } }
+        val client = GeofenceRpcClient(base, "sb_publishable_test", true) { url -> Fake(url, 200, "[{}]").also { fake = it } }
         assertEquals("[{}]", client.post("reservar_promocion_geofencing", "{\"p_event_id\":\"event\"}", "jwt"))
         assertEquals("Bearer jwt", fake.headers["Authorization"])
         assertEquals("sb_publishable_test", fake.headers["apikey"])
@@ -37,13 +37,13 @@ class GeofenceRpcClientTest {
     }
     @Test fun finalizeUsesSeparateRpc() {
         lateinit var fake: Fake
-        val client = GeofenceRpcClient(base, "sb_publishable_test") { url -> Fake(url, 204, "").also { fake = it } }
+        val client = GeofenceRpcClient(base, "sb_publishable_test", true) { url -> Fake(url, 204, "").also { fake = it } }
         assertEquals("", client.post("finalizar_reserva_geofencing", "{}", "jwt"))
         assertTrue(fake.url.path.endsWith("/finalizar_reserva_geofencing"))
     }
     @Test fun rejectedOrUnavailableNeverReturnsSuccess() {
         for (status in listOf(401, 403, 500)) {
-            val client = GeofenceRpcClient(base, "sb_publishable_test") { Fake(it, status, "") }
+            val client = GeofenceRpcClient(base, "sb_publishable_test", true) { Fake(it, status, "") }
             assertThrows(IllegalArgumentException::class.java) { client.post("reservar_promocion_geofencing", "{}", "jwt") }
         }
     }
@@ -74,7 +74,7 @@ class GeofenceRpcClientTest {
                         headers + String(body)
                     }
                 }
-                val client = GeofenceRpcClient(base, "sb_publishable_test") { target ->
+                val client = GeofenceRpcClient(base, "sb_publishable_test", true) { target ->
                     URL("http://127.0.0.1:${server.localPort}${target.path}").openConnection() as HttpURLConnection
                 }
                 val result = client.post("reservar_promocion_geofencing", "{\"event\":1}", "synthetic-jwt")
@@ -86,20 +86,31 @@ class GeofenceRpcClientTest {
             } finally { worker.shutdownNow() }
         }
     }
-    @Test fun stagingIsAllowedOnlyInStagingBuild() {
-        val staging = "https://dlajxviqhkdcqnmczhvr.supabase.co"
-        val client = GeofenceRpcClient(staging, "sb_publishable_test", true) { Fake(it, 200, "[]") }
-        assertEquals("[]", client.post("reservar_promocion_geofencing", "{}", "jwt"))
+    @Test fun loopbackRequiresQaAndHostedBackendsAreRefused() {
         assertThrows(IllegalArgumentException::class.java) {
-            GeofenceRpcClient(base, "sb_publishable_test", true).post("reservar_promocion_geofencing", "{}", "jwt")
+            GeofenceRpcClient(base, "sb_publishable_test", false).post("reservar_promocion_geofencing", "{}", "jwt")
+        }
+        for (host in listOf("https://aimubazregckmjchnszf.supabase.co", "https://dlajxviqhkdcqnmczhvr.supabase.co")) {
+            assertThrows(IllegalArgumentException::class.java) {
+                GeofenceRpcClient(host, "sb_publishable_test", true).post("reservar_promocion_geofencing", "{}", "jwt")
+            }
+        }
+    }
+    @Test fun authorizationUsesSeparateRpcAndDoesNotRetry() {
+        var calls = 0
+        val client = GeofenceRpcClient(base, "sb_publishable_test", true) {
+            calls++
+            assertTrue(it.path.endsWith("/proximidad_autorizar_presentacion"))
+            Fake(it, 503, "")
         }
         assertThrows(IllegalArgumentException::class.java) {
-            GeofenceRpcClient(staging, "sb_publishable_test", false).post("reservar_promocion_geofencing", "{}", "jwt")
+            client.post("proximidad_autorizar_presentacion", "{}", "jwt")
         }
+        assertEquals(1, calls)
     }
     @Test fun refusesOtherBackendSecretKeyAndUnknownRpc() {
         assertThrows(IllegalArgumentException::class.java) { GeofenceRpcClient("https://evil.example", "sb_publishable_test").post("reservar_promocion_geofencing", "{}", "jwt") }
-        assertThrows(IllegalArgumentException::class.java) { GeofenceRpcClient(base, "sb_secret_test").post("reservar_promocion_geofencing", "{}", "jwt") }
-        assertThrows(IllegalArgumentException::class.java) { GeofenceRpcClient(base, "sb_publishable_test").post("other", "{}", "jwt") }
+        assertThrows(IllegalArgumentException::class.java) { GeofenceRpcClient(base, "sb_secret_test", true).post("reservar_promocion_geofencing", "{}", "jwt") }
+        assertThrows(IllegalArgumentException::class.java) { GeofenceRpcClient(base, "sb_publishable_test", true).post("other", "{}", "jwt") }
     }
 }

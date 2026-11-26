@@ -16,6 +16,10 @@ val firebaseBuildDefines = (project.findProperty("dart-defines") as? String)
 val firebaseUiEvaluation = "CERCLY_UI_EVALUATION=true" in firebaseBuildDefines
 val firebaseDemoRelease = "CERCLY_DEMO_RELEASE=true" in firebaseBuildDefines
 val isLocalAndroidQa = "CERCLY_ANDROID_LOCAL_QA=true" in firebaseBuildDefines
+val isLocalProximityQa = "CERCLY_ANDROID_PROXIMITY_QA=true" in firebaseBuildDefines
+if (isLocalProximityQa && !isLocalAndroidQa) {
+    throw GradleException("La proximidad de prueba requiere el APK debug local.")
+}
 
 // Firebase is configured only for registered Production/Staging application IDs.
 // UI Evaluation and Demo deliberately remain Firebase-free.
@@ -86,7 +90,7 @@ android {
             throw GradleException("QA Android requiere Supabase local por loopback y una clave publicable.")
         }
         sourceSets.getByName("debug").apply {
-            manifest.srcFile("src/localQa/AndroidManifest.xml")
+            manifest.srcFile(if (isLocalProximityQa) "src/localProximityQa/AndroidManifest.xml" else "src/localQa/AndroidManifest.xml")
             res.srcDir("src/localQa/res")
         }
     }
@@ -123,8 +127,9 @@ android {
         if (isCerclyStaging) "src/staging/kotlin" else "src/productionCandidate/kotlin",
     ))
     defaultConfig {
-        buildConfigField("String", "PROXIMITY_URL", if (isPrivateProximity) configuredSupabaseUrl!!.asBuildConfigString() else "\"\"")
-        buildConfigField("String", "PROXIMITY_KEY", if (isPrivateProximity) configuredPublishableKey!!.asBuildConfigString() else "\"\"")
+        buildConfigField("boolean", "PROXIMITY_LOCAL_QA", isLocalProximityQa.toString())
+        buildConfigField("String", "PROXIMITY_URL", if (isLocalProximityQa) configuredSupabaseUrl!!.asBuildConfigString() else "\"\"")
+        buildConfigField("String", "PROXIMITY_KEY", if (isLocalProximityQa) configuredPublishableKey!!.asBuildConfigString() else "\"\"")
     }
 
     if (isCerclyStaging) {

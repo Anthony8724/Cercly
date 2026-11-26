@@ -5,6 +5,10 @@ import 'package:flutter_test/flutter_test.dart';
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   const staging = bool.fromEnvironment('CERCLY_STAGING');
+  const local =
+      bool.fromEnvironment('CERCLY_ANDROID_LOCAL_QA') &&
+      bool.fromEnvironment('CERCLY_ANDROID_PROXIMITY_QA') &&
+      !staging;
 
   test('solo Staging habilita el servicio de geofencing del build', () async {
     const channel = MethodChannel('test/build-geofencing-policy');
@@ -18,10 +22,10 @@ void main() {
       TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
           .setMockMethodCallHandler(channel, null);
     });
-    expect(ProductionGeofencingService.enabledBuild, staging);
+    expect(ProductionGeofencingService.enabledBuild, local);
     final service = ProductionGeofencingService(channel: channel);
     final status = await service.status();
-    expect(status.isNotEmpty, staging);
-    expect(calls.length, staging ? 1 : 0);
+    expect(status.isNotEmpty, local);
+    expect(calls.length, local ? 1 : 0);
   });
 }

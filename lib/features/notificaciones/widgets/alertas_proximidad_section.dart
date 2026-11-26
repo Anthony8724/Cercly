@@ -212,9 +212,11 @@ class _AlertasProximidadSectionState extends State<AlertasProximidadSection>
       final nueva = _configuracion.copiarCon(activadas: true);
       try {
         await _preferencias.guardar(nueva);
-      } catch (_) {
+      } catch (error) {
         _mostrarError(
-          'No se pudo guardar la preferencia en el dispositivo. Las alertas siguen desactivadas; vuelve a intentarlo.',
+          error is ErrorSincronizacionAlertasProximidad
+              ? 'No se pudo activar el aviso. Comprueba tu sesión y conexión y vuelve a intentarlo.'
+              : 'No se pudo guardar la preferencia en el dispositivo. Las alertas siguen desactivadas; vuelve a intentarlo.',
           EstadoUbicacion.disponible,
         );
         return;
@@ -387,6 +389,7 @@ class _AlertasProximidadSectionState extends State<AlertasProximidadSection>
       'No se envió: estás dentro del horario de descanso configurado.',
     'alertas_desactivadas_o_permiso_revocado' =>
       'Las alertas o el permiso se desactivaron antes del aviso.',
+    'sin_reserva_servidor' => 'El servidor no autorizó otro aviso cercano.',
     'alertas_desactivadas' =>
       'Activa voluntariamente las alertas antes de comprobarlas.',
     'evaluacion_en_curso' => 'Ya hay una comprobación en curso.',

@@ -53,6 +53,8 @@ object StagingPromotionalGeofencing {
         prefs(c).edit().putString("result", value).putLong("checkedAt", now()).apply()
     }
     private fun allowed(c: Context): Boolean {
+        // El receptor legado no tiene preautorización transaccional de servidor.
+        if (!BuildConfig.PROXIMITY_LOCAL_QA) return false
         val s = status(c)
         return prefs(c).getString("userId", null) != null &&
             listOf("consent", "foregroundAlerts", "precise", "background", "notifications", "location", "gms")

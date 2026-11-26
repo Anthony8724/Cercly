@@ -6,7 +6,7 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 
 import '../../explorar/services/ubicacion_service.dart';
 import '../../promociones/models/promocion_destacada_model.dart';
-import '../../promociones/services/promocion_publica_service.dart';
+import 'proximidad_validada_service.dart';
 import '../models/configuracion_alertas_proximidad.dart';
 import 'historial_notificaciones_promocion.dart';
 import 'geofence_authorization_gate.dart';
@@ -27,7 +27,10 @@ class ProductionGeofencingService {
        _currentUserId = currentUserId ?? _authenticatedUserId;
   static const stagingBuild = bool.fromEnvironment('CERCLY_STAGING');
   // Production remains disabled until a separate native/device validation.
-  static const enabledBuild = stagingBuild;
+  static const enabledBuild =
+      bool.fromEnvironment('CERCLY_ANDROID_LOCAL_QA') &&
+      bool.fromEnvironment('CERCLY_ANDROID_PROXIMITY_QA') &&
+      !stagingBuild;
   static const channelName = stagingBuild
       ? 'cercly/staging_promotional_geofencing'
       : 'cercly/production_proximity';
@@ -54,16 +57,26 @@ class ProductionGeofencingService {
     if (!enabled) {
       final client = Supabase.instance.client;
       final session = client.auth.currentSession;
-      if (!await GeofenceAuthorizationGate.block()) return false;
-      if (session == null ||
-          client.auth.currentSession?.accessToken != session.accessToken) {
+      try {
+        await GeofenceAuthorizationGate.block();
+      } catch (_) {
+        // El receptor también revoca su consentimiento y borra el JWT.
+      }
+      if (!SessionNotificationBarrier.sameSession(
+        session,
+        client.auth.currentSession,
+      )) {
         return false;
       }
       final local =
           await _channel.invokeMethod<bool>('setConsent', {'enabled': false}) ==
           true;
+      if (session == null) return local;
       try {
-        if (client.auth.currentSession?.accessToken != session.accessToken) {
+        if (!SessionNotificationBarrier.sameSession(
+          session,
+          client.auth.currentSession,
+        )) {
           return false;
         }
         await client.rpc(
@@ -259,7 +272,7 @@ class ProductionGeofencingService {
             'userId': userId,
             'lat': p.latitud,
             'lon': p.longitud,
-            'radius': math.min(5000, math.min(p.radioAlertaMetros, userRadius)),
+            'radius': math.min(1500, math.min(p.radioAlertaMetros, userRadius)),
             'expires': math.min(
               p.fechaFin.millisecondsSinceEpoch,
               now.add(const Duration(days: 7)).millisecondsSinceEpoch,
@@ -309,7 +322,12 @@ class ProductionGeofencingService {
           (await GeolocatorUbicacionService().obtenerUbicacion()).ubicacion;
       if (position == null ||
           position.precisionMetros == null ||
-          position.precisionMetros! > 200) {
+          position.precisionMetros! <= 0 ||
+          position.precisionMetros! > 100 ||
+          position.capturadaEn == null ||
+          DateTime.now().difference(position.capturadaEn!).isNegative ||
+          DateTime.now().difference(position.capturadaEn!) >
+              const Duration(minutes: 2)) {
         return 'location_unavailable';
       }
       final settings = await PreferenciasAlertasProximidadLocal().cargar();
@@ -318,12 +336,11 @@ class ProductionGeofencingService {
         await remove();
         return 'authentication_required';
       }
-      final promotions = await PromocionPublicaService().listarVigentes(
-        latitudUsuario: position.latitud,
-        longitudUsuario: position.longitud,
-        radioMaximoMetros: 25000,
-        resolverImagenes: false,
+      final promotions = await ProximidadValidadaService().candidatas(
+        position,
+        25000,
       );
+      if (_currentUserId() != userId) return 'authentication_required';
       final outcome = await registerZones(
         selectZones(promotions, settings.radioMetros, DateTime.now(), userId),
       );

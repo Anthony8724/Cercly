@@ -48,7 +48,7 @@ class _ProductionProximitySectionState extends State<ProductionProximitySection>
       builder: (context) => AlertDialog(
         title: const Text('Alertas aunque Cercly esté cerrada'),
         content: const Text(
-          'En Staging privado, si activas esta prueba, Android detectará entradas a zonas de promociones mientras Cercly está en segundo plano. Se consulta la promoción vigente y se valida la ubicación del evento; no se guarda un recorrido ni se mantiene GPS continuo. El permiso de ubicación en segundo plano es separado y revocable. Android puede retrasar o impedir alertas. Esta función experimental no está habilitada para publicación en Google Play.',
+          'En esta prueba local, Cercly usa ubicación en segundo plano cuando no estás usando la app para avisarte de promociones cercanas. Android detecta la entrada a la zona y Cercly consulta la promoción vigente. No guarda recorridos ni mantiene el GPS encendido continuamente. Android puede retrasar los avisos. Puedes revocar el permiso desde Ajustes.',
         ),
         actions: [
           TextButton(

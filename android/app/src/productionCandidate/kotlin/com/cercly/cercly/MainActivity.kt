@@ -1,6 +1,9 @@
 package com.cercly.cercly
 
+import android.Manifest
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.os.Build
 import android.net.Uri
 import android.provider.Settings
 import io.flutter.embedding.android.FlutterActivity
@@ -9,10 +12,10 @@ import io.flutter.plugin.common.MethodChannel
 import com.cercly.cercly.proximity.ProductionGeofencing as Engine
 
 class MainActivity : FlutterActivity() {
-    private var pendingId: String? = null
+    private var pending: Map<String, String>? = null
     private var channel: MethodChannel? = null
     override fun onCreate(state: android.os.Bundle?) {
-        pendingId = intent?.getStringExtra(Engine.EXTRA_ID)
+        pending = payload(intent)
         super.onCreate(state)
     }
     override fun onResume() { super.onResume(); Engine.reconcile(this) }
@@ -31,20 +34,57 @@ class MainActivity : FlutterActivity() {
                     "importHistory" -> result.success(Engine.importHistory(this, call.argument<Map<String, Number>>("last") ?: emptyMap(), call.argument<List<Number>>("recent") ?: emptyList()))
                     "register" -> Engine.register(this, call.argument<String>("zones") ?: "[]") { result.success(it) }
                     "remove" -> { Engine.remove(this); result.success(null) }
-                    "reserveForegroundSlot" -> result.success(Engine.reserveForeground(this, call.argument<String>("promotionId") ?: ""))
-                    "openAppSettings" -> {
-                        try { startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName"))); result.success(true) }
-                        catch (_: Exception) { result.success(false) }
+                    "requestForegroundPermissions" -> {
+                        if (!BuildConfig.PROXIMITY_LOCAL_QA) {
+                            result.success(false)
+                        } else {
+                            val permissions = if (checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) != PackageManager.PERMISSION_GRANTED)
+                                arrayOf(Manifest.permission.ACCESS_COARSE_LOCATION, Manifest.permission.ACCESS_FINE_LOCATION)
+                            else if (Build.VERSION.SDK_INT >= 33)
+                                arrayOf(Manifest.permission.POST_NOTIFICATIONS)
+                            else emptyArray()
+                            if (permissions.isNotEmpty()) requestPermissions(permissions, 4921)
+                            result.success(true)
+                        }
                     }
-                    "consumePendingNotification" -> { result.success(pendingId); pendingId = null }
+                    "requestBackgroundPermission" -> {
+                        val foregroundGranted = checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
+                        when {
+                            !BuildConfig.PROXIMITY_LOCAL_QA || !foregroundGranted -> result.success(false)
+                            Build.VERSION.SDK_INT >= 30 -> result.success(openApplicationSettings())
+                            Build.VERSION.SDK_INT == 29 -> {
+                                requestPermissions(arrayOf(Manifest.permission.ACCESS_BACKGROUND_LOCATION), 4922)
+                                result.success(true)
+                            }
+                            else -> result.success(true)
+                        }
+                    }
+                    "openAppSettings" -> result.success(openApplicationSettings())
+                    "consumePendingNotification" -> { result.success(pending); pending = null }
                     else -> result.notImplemented()
                 }
             }
         }
     }
+    private fun openApplicationSettings(): Boolean = try {
+        startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName")))
+        true
+    } catch (_: Exception) { false }
+
+    private fun payload(intent: Intent?): Map<String, String>? {
+        if (!BuildConfig.PROXIMITY_LOCAL_QA) return null
+        val establishment = intent?.getStringExtra(Engine.EXTRA_ID) ?: return null
+        val promotion = intent.getStringExtra(Engine.EXTRA_PROMOTION) ?: return null
+        val session = intent.getStringExtra(Engine.EXTRA_SESSION) ?: return null
+        intent.removeExtra(Engine.EXTRA_ID)
+        intent.removeExtra(Engine.EXTRA_PROMOTION)
+        intent.removeExtra(Engine.EXTRA_SESSION)
+        return mapOf("promotionId" to promotion, "establishmentId" to establishment, "sessionId" to session)
+    }
+
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent); setIntent(intent)
-        val id = intent.getStringExtra(Engine.EXTRA_ID) ?: return
-        if (channel == null) pendingId = id else channel?.invokeMethod("notificationOpened", id)
+        val notice = payload(intent) ?: return
+        if (channel == null) pending = notice else channel?.invokeMethod("notificationOpened", notice)
     }
 }

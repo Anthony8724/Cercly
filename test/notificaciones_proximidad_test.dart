@@ -11,6 +11,8 @@ import 'package:cercly/features/notificaciones/services/control_notificaciones_p
 import 'package:cercly/features/notificaciones/services/historial_notificaciones_promocion.dart';
 import 'package:cercly/features/notificaciones/services/notificacion_local_service.dart';
 import 'package:cercly/features/notificaciones/services/preferencias_alertas_proximidad.dart';
+import 'package:cercly/features/notificaciones/services/proximidad_validada_service.dart';
+import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:cercly/features/notificaciones/widgets/radar_cercly_panel.dart';
 import 'package:cercly/features/promociones/models/promocion_destacada_model.dart';
 import 'package:cercly/features/promociones/services/promocion_publica_service.dart';
@@ -71,6 +73,69 @@ class _UbicacionFalsa implements UbicacionService {
   }) async {
     solicitudes++;
     return resultado;
+  }
+}
+
+class _UbicacionPrecisa extends _UbicacionFalsa
+    implements PrecisionUbicacionService {
+  _UbicacionPrecisa(super.resultado);
+  bool precisa = true;
+  bool permiso = true;
+
+  @override
+  Future<bool?> ubicacionPrecisa() async => precisa;
+
+  @override
+  Future<EstadoUbicacion> consultarEstadoPermiso({
+    bool solicitarPermiso = false,
+  }) async =>
+      permiso ? EstadoUbicacion.disponible : EstadoUbicacion.permisoDenegado;
+}
+
+class _ServidorProximidad extends ProximidadValidadaService {
+  _ServidorProximidad(this.oferta);
+  final PromocionDestacadaModel oferta;
+  bool conectado = true, permisoServidor = true;
+  int consultas = 0, reservas = 0;
+  final finalizaciones = <bool>[];
+  void Function()? revalidacion;
+
+  @override
+  Future<List<PromocionDestacadaModel>> candidatas(
+    UbicacionUsuario ubicacion,
+    int radio,
+  ) async {
+    consultas++;
+    return [oferta];
+  }
+
+  @override
+  Future<String?> reservarRadar(
+    String promocion,
+    UbicacionUsuario ubicacion,
+    DateTime ahora,
+  ) async {
+    reservas++;
+    if (!conectado) throw StateError('Red sintética no disponible');
+    return 'reserva';
+  }
+
+  @override
+  Future<Map<String, dynamic>?> autorizar(String id) async {
+    revalidacion?.call();
+    return permisoServidor
+        ? {
+            'promotion_id': oferta.id,
+            'establishment_id': oferta.establecimientoId,
+            'titulo': 'Título vigente del servidor',
+            'negocio': 'Nombre vigente del servidor',
+          }
+        : null;
+  }
+
+  @override
+  Future<void> finalizar(String id, bool mostrada) async {
+    finalizaciones.add(mostrada);
   }
 }
 
@@ -257,6 +322,125 @@ class _EnabledTestPolicy extends FcmEnvironmentPolicy {
 }
 
 void main() {
+  group('Radar validado por servidor', () {
+    late _ServidorProximidad backend;
+    late _UbicacionPrecisa ubicacion;
+    late _NotificacionesFalsas notificaciones;
+    late MonitorProximidadController controller;
+    Session crearSesion(String token) => Session(
+      accessToken: token,
+      tokenType: 'bearer',
+      user: const User(
+        id: 'usuario-1',
+        aud: 'authenticated',
+        appMetadata: {},
+        userMetadata: {},
+        createdAt: '',
+      ),
+    );
+    late Session sesion;
+
+    setUp(() {
+      sesion = crearSesion('primera');
+      backend = _ServidorProximidad(promocion(distancia: 50));
+      ubicacion = _UbicacionPrecisa(
+        ResultadoUbicacion(
+          estado: EstadoUbicacion.disponible,
+          ubicacion: UbicacionUsuario(
+            latitud: 0,
+            longitud: 0,
+            precisionMetros: 20,
+            capturadaEn: instanteBase,
+          ),
+        ),
+      );
+      notificaciones = _NotificacionesFalsas();
+      controller = MonitorProximidadController(
+        ubicacionService: ubicacion,
+        proximidad: backend,
+        promocionesService: _PromocionesFalsas([]),
+        notificaciones: notificaciones,
+        preferencias: _PreferenciasFalsas(),
+        historial: _HistorialFalso(),
+        usuarioId: () => sesion.user.id,
+        sesionActual: () => sesion,
+        ahora: () => instanteBase,
+      );
+    });
+    tearDown(() => controller.dispose());
+
+    Future<void> evaluar() async {
+      controller.setRadarVisible(true);
+      controller.setRadarActivo(true);
+      await controller.iniciar();
+    }
+
+    test(
+      'ubicación aproximada queda fuera antes de consultar al backend',
+      () async {
+        ubicacion.precisa = false;
+        await evaluar();
+        expect(ubicacion.solicitudes, 0);
+        expect(backend.consultas, 0);
+        expect(notificaciones.mostradas, isEmpty);
+      },
+    );
+
+    test('retiro entre reserva y entrega evita presentar contenido', () async {
+      backend.permisoServidor = false;
+      await evaluar();
+      expect(backend.reservas, 1);
+      expect(notificaciones.mostradas, isEmpty);
+    });
+
+    test(
+      'falla de conexión es segura y una evaluación nueva puede recuperarse',
+      () async {
+        backend.conectado = false;
+        await evaluar();
+        expect(notificaciones.mostradas, isEmpty);
+        backend.conectado = true;
+        await controller.verificarAhora(mostrarEnRadar: true);
+        expect(
+          notificaciones.mostradas.single.titulo,
+          'Título vigente del servidor',
+        );
+        expect(backend.finalizaciones, [true]);
+        await controller.verificarAhora(mostrarEnRadar: true);
+        expect(notificaciones.mostradas, hasLength(1));
+      },
+    );
+
+    test(
+      'revocar el permiso durante preautorización impide mostrar el aviso',
+      () async {
+        backend.revalidacion = () => ubicacion.permiso = false;
+        await evaluar();
+        expect(notificaciones.mostradas, isEmpty);
+        expect(backend.finalizaciones, [false]);
+      },
+    );
+
+    test(
+      'cambiar a ubicación aproximada durante la reserva invalida el aviso',
+      () async {
+        backend.revalidacion = () => ubicacion.precisa = false;
+        await evaluar();
+        expect(notificaciones.mostradas, isEmpty);
+        expect(backend.finalizaciones, [false]);
+      },
+    );
+
+    test(
+      'cambio de sesión en la misma cuenta evita publicar un aviso tardío',
+      () async {
+        backend.revalidacion = () => sesion = crearSesion('nueva');
+        await evaluar();
+        expect(notificaciones.mostradas, isEmpty);
+        expect(backend.finalizaciones, isEmpty);
+      },
+    );
+  });
   group('ControlNotificacionesPromocion', () {
     late ControlNotificacionesPromocion control;
 

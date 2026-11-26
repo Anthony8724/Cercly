@@ -23,8 +23,6 @@ import com.google.android.gms.common.GoogleApiAvailability
 import com.google.android.gms.location.*
 import org.json.JSONArray
 import org.json.JSONObject
-import java.net.HttpURLConnection
-import java.net.URL
 import java.time.Instant
 import java.util.concurrent.Executors
 import java.util.UUID
@@ -33,6 +31,8 @@ import java.util.TimeZone
 /** Private Production candidate. No QA entry points, coordinates in logs or continuous GPS. */
 object ProductionGeofencing {
     const val EXTRA_ID = "cercly_establishment_id"
+    const val EXTRA_PROMOTION = "cercly_promotion_id"
+    const val EXTRA_SESSION = "cercly_proximity_session_id"
     const val ACTION = "com.cercly.cercly.PRODUCTION_GEOFENCE"
     private const val CHANNEL = "promociones_cercanas"
     private const val PREFS = "cercly_production_proximity_v1"
@@ -48,6 +48,7 @@ object ProductionGeofencing {
         prefs(c).edit().putString("result", value).putLong("checkedAt", now()).apply()
     }
     private fun allowed(c: Context): Boolean {
+        if (!BuildConfig.PROXIMITY_LOCAL_QA) return false
         val session = GeofenceSessionStore.load(c) ?: return false
         val gate = foreground(c).getString("flutter.cercly.geofence.authorized_session.v1", null)
         if (!ProximityPolicy.authorizedSession(gate, prefs(c).getString("userId", null), session.sessionId) ||
@@ -82,6 +83,7 @@ object ProductionGeofencing {
         )
     }
     @Synchronized fun consent(c: Context, enabled: Boolean): Boolean {
+        if (enabled && !BuildConfig.PROXIMITY_LOCAL_QA) return false
         val saved = prefs(c).edit().putBoolean("consent", enabled).commit()
         if (!enabled || !saved) {
             val cleared = GeofenceSessionStore.clear(c)
@@ -138,7 +140,8 @@ object ProductionGeofencing {
     }
 
     @Synchronized fun setAccessToken(c: Context, userId: String, token: String): Boolean {
-        if (prefs(c).getString("userId", null) != userId || !prefs(c).getBoolean("consent", false)) return false
+        if (!BuildConfig.PROXIMITY_LOCAL_QA || !prefs(c).getBoolean("consent", false)) return false
+        if (prefs(c).getString("userId", null) != userId) return false
         generation++
         return GeofenceSessionStore.save(c, userId, token)
     }
@@ -151,26 +154,10 @@ object ProductionGeofencing {
         e.putString("daily", recent.map { it.toLong() }.filter { now() - it < ProximityPolicy.DAY }.joinToString(","))
         return e.putBoolean("historyImported", true).commit()
     }
-    @Synchronized fun reserveForeground(c: Context, id: String): String {
-        // The foreground ledger cannot coordinate with the server reservation.
-        // Suppress this legacy delivery path while geofencing is consented.
-        if (!ProximityPolicy.allowLegacyForeground(prefs(c).getBoolean("consent", false))) return "blocked"
-        if (!ProximityPolicy.uuid(id) || !prefs(c).getBoolean("historyImported", false) ||
-            status(c)["foregroundAlerts"] != true || status(c)["notifications"] != true) return "blocked"
-        return reserve(c, id) ?: "reserved"
-    }
-    private fun reserve(c: Context, id: String): String? {
-        val p = prefs(c); val time = now()
+    private fun legacyCooldown(c: Context, id: String): String? {
+        val p = prefs(c)
         val daily = p.getString("daily", "").orEmpty().split(',').mapNotNull { it.toLongOrNull() }
-            .filter { time - it < ProximityPolicy.DAY }
-        ProximityPolicy.cooldown(time, p.getLong("last_$id", 0), p.getLong("global", 0), daily)?.let { return it }
-        val e = p.edit()
-        // Bound the ledger to recent notifications, without retaining a journey history.
-        p.all.filter { it.key.startsWith("last_") && it.value is Long && time - (it.value as Long) > ProximityPolicy.DAY }
-            .keys.forEach(e::remove)
-        if (!e.putLong("last_$id", time).putLong("global", time)
-            .putString("daily", (daily + time).joinToString(",")).commit()) return "storage_error"
-        return null
+        return ProximityPolicy.cooldown(now(),p.getLong("last_$id",0),p.getLong("global",0),daily)
     }
     private fun pending(c: Context) = PendingIntent.getBroadcast(c, 4917,
         Intent(c, ProductionGeofenceReceiver::class.java).setAction(ACTION),
@@ -304,156 +291,106 @@ object ProductionGeofencing {
         // Drop overlapping work rather than queue receivers beyond their execution window.
         if (!processing.compareAndSet(false, true)) { result(c, "event_busy"); finish(); return }
         executor.execute {
-            var phase = "fetch"
             try {
-                val rows = fetch(ids)
-                phase = "validate"
-                var outcome = "promotion_unavailable"
-                for (row in rows) {
-                    val zone = zones(c).firstOrNull { it.getString("id") == row.getString("id") } ?: continue
-                    outcome = validateAndNotify(c, zone, row, location) { phase = it }
-                    if (outcome == "native_notification_posted") break
-                }
-                result(c, outcome)
-            } catch (error: Exception) {
-                val type = error.javaClass.simpleName.take(32)
-                result(c, "error_${phase}_$type")
+                // Un evento puede traer varias geocercas. Elegir una sola entrada
+                // evita exceder la ventana de ejecución de BroadcastReceiver.
+                val zone = zones(c).asSequence()
+                    .filter { it.getString("id") in ids && it.getLong("expires") > now() }
+                    .filter { it.optString("userId") == prefs(c).getString("userId", null) }
+                    .minByOrNull { ProximityPolicy.distance(location.latitude, location.longitude,
+                        it.getDouble("lat"), it.getDouble("lon")) }
+                result(c, if (zone == null) "promotion_unavailable" else validateAndNotify(c, zone, location))
+            } catch (_: Exception) {
+                result(c, "error_validacion")
+            } finally {
+                processing.set(false)
+                finish()
             }
-            finally { processing.set(false); finish() }
         }
     }
+
     private val processing = java.util.concurrent.atomic.AtomicBoolean(false)
-    private fun fetch(ids: List<String>): List<JSONObject> {
-        require(BuildConfig.PROXIMITY_URL == "https://aimubazregckmjchnszf.supabase.co")
-        val url = URL(BuildConfig.PROXIMITY_URL + "/rest/v1/promociones?id=in.(${ids.joinToString(",")})&select=id,titulo,activa,fecha_inicio,fecha_fin,radio_alerta_metros,establecimientos!inner(id,nombre,estado,publicable,latitud,longitud)")
-        val connection = url.openConnection() as HttpURLConnection
-        try {
-            connection.requestMethod = "GET"; connection.connectTimeout = 2000; connection.readTimeout = 2500
-            connection.instanceFollowRedirects = false
-            connection.setRequestProperty("apikey", BuildConfig.PROXIMITY_KEY)
-            require(connection.responseCode == 200)
-            val body = connection.inputStream.use { input ->
-                val output = java.io.ByteArrayOutputStream()
-                val buffer = ByteArray(4096)
-                val deadline = SystemClock.elapsedRealtime() + 3000
-                while (true) {
-                    require(SystemClock.elapsedRealtime() < deadline)
-                    val read = input.read(buffer)
-                    if (read < 0) break
-                    output.write(buffer, 0, read)
-                    require(output.size() <= 131072)
-                }
-                output.toByteArray()
-            }
-            val a = JSONArray(String(body, Charsets.UTF_8))
-            return (0 until a.length()).map { a.getJSONObject(it) }
-        } finally { connection.disconnect() }
-    }
-    private fun validateAndNotify(c: Context, z: JSONObject, row: JSONObject, location: Location, reportPhase: (String) -> Unit): String {
+
+    private fun validateAndNotify(c: Context, zone: JSONObject, location: Location): String {
         val revision = synchronized(this) { generation }
         val session = GeofenceSessionStore.load(c) ?: return "authentication_required"
         if (!allowed(c) || !prefs(c).getBoolean("historyImported", false) ||
-            z.optString("userId") != prefs(c).getString("userId", null)) return "authorization_required"
-        // Recheck persisted generation/zone after the network request and before reserving a slot.
-        if (zones(c).none { it.toString() == z.toString() }) return "zone_removed"
-        reportPhase("business")
-        val time = now(); val business = row.getJSONObject("establecimientos")
-        reportPhase("eligibility_expiry")
-        if (z.getLong("expires") <= time)
-            return "promotion_not_eligible"
+            zone.optString("userId") != session.userId ||
+            zones(c).none { it.toString() == zone.toString() }) return "authorization_required"
 
-        reportPhase("eligibility_active")
-        val active = row.getBoolean("activa")
+        val distance = ProximityPolicy.distance(location.latitude, location.longitude,
+            zone.getDouble("lat"), zone.getDouble("lon"))
+        val age = ProximityPolicy.ageMillis(SystemClock.elapsedRealtimeNanos(),location.elapsedRealtimeNanos)
+        val userRadius = foreground(c).getLong("flutter.cercly.alertas_proximidad.radio_metros.v1", 1500L).toDouble()
+        val radius = minOf(zone.getDouble("radius"), userRadius, 1500.0)
+        if (!location.hasAccuracy() || !ProximityPolicy.positionValid(location.latitude, location.longitude) ||
+            !ProximityPolicy.inRange(distance, location.accuracy.toDouble(), age, radius))
+            return "location_outside_or_uncertain"
 
-        reportPhase("eligibility_approved")
-        val approved = business.getString("estado") == "aprobado"
-
-        reportPhase("eligibility_published")
-        val published = business.getBoolean("publicable")
-
-        reportPhase("eligibility_start_date")
-        val startsAt = java.time.OffsetDateTime.parse(
-            row.getString("fecha_inicio").trim()
-        ).toInstant().toEpochMilli()
-
-        reportPhase("eligibility_end_date")
-        val endsAt = java.time.OffsetDateTime.parse(
-            row.getString("fecha_fin").trim()
-        ).toInstant().toEpochMilli()
-
-        if (!ProximityPolicy.eligible(
-                active,
-                approved,
-                published,
-                startsAt,
-                endsAt,
-                time
-            ))
-            return "promotion_not_eligible"
-        reportPhase("coordinates")
-        if (business.getString("id") != z.getString("business") ||
-            business.getDouble("latitud") != z.getDouble("lat") || business.getDouble("longitud") != z.getDouble("lon")) return "zone_changed"
-        reportPhase("preferences")
-        val userRadius = foreground(c).getLong("flutter.cercly.alertas_proximidad.radio_metros.v1", 5000L).toDouble()
-        reportPhase("radius")
-        val radius = minOf(z.getDouble("radius"), row.getDouble("radio_alerta_metros"), userRadius)
-        val distance = ProximityPolicy.distance(location.latitude, location.longitude, z.getDouble("lat"), z.getDouble("lon"))
-        reportPhase("location")
-        val age = (SystemClock.elapsedRealtimeNanos() - location.elapsedRealtimeNanos) / 1_000_000
-        if (!location.hasAccuracy() || !ProximityPolicy.inRange(distance, location.accuracy.toDouble(), age, radius)) return "location_outside_or_uncertain"
-        if (session.userId != z.optString("userId")) return "authentication_required"
-        val payload = JSONObject().put("p_promotion_id", row.getString("id"))
+        val promotionId = zone.getString("id")
+        val businessId = zone.getString("business")
+        legacyCooldown(c,promotionId)?.let { return it }
+        val payload = JSONObject().put("p_promotion_id", promotionId)
             .put("p_event_id", UUID.randomUUID().toString())
             .put("p_latitude", location.latitude).put("p_longitude", location.longitude)
             .put("p_accuracy_meters", location.accuracy.toDouble())
             .put("p_observed_at", Instant.ofEpochMilli(location.time).toString())
-            .put("p_utc_offset_minutes", TimeZone.getDefault().getOffset(time) / 60000)
+            .put("p_utc_offset_minutes", TimeZone.getDefault().getOffset(now()) / 60000)
+        var reservation = ""
         return GeofenceDelivery.deliver(
             reserve = {
                 val response = JSONArray(rpc("reservar_promocion_geofencing", payload, session.token))
-                if (response.length() != 1) null else response.getJSONObject(0).optString("reservation_id")
+                if (response.length() != 1) null else
+                    response.getJSONObject(0).optString("reservation_id").also { reservation = it }
             },
-            publishIfAuthorized = {
+            publishIfAuthorized = publish@{
+                val response = rpc("proximidad_autorizar_presentacion",
+                    JSONObject().put("p_reserva", reservation), session.token)
+                if (response.trim() == "null") return@publish "presentation_denied"
+                val ficha = JSONObject(response)
+                if (ficha.optString("promotion_id") != promotionId ||
+                    ficha.optString("establishment_id") != businessId) return@publish "presentation_denied"
                 synchronized(this) {
-            val current = GeofenceSessionStore.load(c)
-            when {
-                  generation != revision ->
-                      "authorization_changed_generation"
-                  current != session ->
-                      "authorization_changed_session"
-                  !allowed(c) ->
-                      "authorization_changed_permissions"
-                  prefs(c).getString("userId", null) != session.userId ->
-                      "authorization_changed_user"
-                  zones(c).none { it.toString() == z.toString() } ->
-                      "authorization_changed_zone"
-                  else -> try {
-            val manager = c.getSystemService(NotificationManager::class.java)
-            if (Build.VERSION.SDK_INT >= 26) manager.createNotificationChannel(NotificationChannel(CHANNEL, "Promociones cercanas", NotificationManager.IMPORTANCE_HIGH))
-            val intent = Intent(c, MainActivity::class.java).putExtra(EXTRA_ID, business.getString("id"))
-                .setFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
-            val pending = PendingIntent.getActivity(c, 4918, intent, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
-            val notification = NotificationCompat.Builder(c, CHANNEL).setSmallIcon(R.drawable.ic_notification)
-                .setContentTitle("Promoción cerca de ti")
-                .setContentText("${row.getString("titulo").take(100)} en ${business.getString("nombre").take(100)}")
-                .setContentIntent(pending).setAutoCancel(true).setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
-                .setPriority(NotificationCompat.PRIORITY_HIGH).build()
-            manager.notify(4819, notification)
-            prefs(c).edit().putLong("notificationAt", time).apply()
-            "native_notification_posted"
-            } catch (_: Exception) { "delivery_error" }
-              }
-        }
+                    val currentAge = ProximityPolicy.ageMillis(SystemClock.elapsedRealtimeNanos(),location.elapsedRealtimeNanos)
+                    when {
+                        generation != revision || GeofenceSessionStore.load(c) != session ->
+                            "authorization_changed_session"
+                        !allowed(c) -> "authorization_changed_permissions"
+                        zone.getLong("expires") <= now() || zones(c).none { it.toString() == zone.toString() } ->
+                            "authorization_changed_zone"
+                        !ProximityPolicy.inRange(distance, location.accuracy.toDouble(), currentAge, radius) ->
+                            "location_outside_or_uncertain"
+                        else -> post(c, ficha, promotionId, businessId, session.sessionId)
+                    }
+                }
             },
-            finish = { reservation, status ->
-                rpc("finalizar_reserva_geofencing", JSONObject().put("p_reservation_id", reservation)
+            finish = { id, status ->
+                rpc("finalizar_reserva_geofencing", JSONObject().put("p_reservation_id", id)
                     .put("p_status", status), session.token)
             },
         )
     }
 
+    private fun post(c: Context, ficha: JSONObject, promotion: String, business: String, session: String): String {
+        val manager = c.getSystemService(NotificationManager::class.java)
+        if (Build.VERSION.SDK_INT >= 26)
+            manager.createNotificationChannel(NotificationChannel(CHANNEL, "Promociones cercanas", NotificationManager.IMPORTANCE_HIGH))
+        val intent = Intent(c, MainActivity::class.java).putExtra(EXTRA_ID, business)
+            .putExtra(EXTRA_PROMOTION, promotion).putExtra(EXTRA_SESSION, session)
+            .setFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+        val pending = PendingIntent.getActivity(c, 4918, intent, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+        val notification = NotificationCompat.Builder(c, CHANNEL).setSmallIcon(R.drawable.ic_notification)
+            .setContentTitle("Promoción cerca de ti")
+            .setContentText("${ficha.getString("titulo").take(100)} en ${ficha.getString("negocio").take(100)}")
+            .setContentIntent(pending).setAutoCancel(true).setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
+            .setPriority(NotificationCompat.PRIORITY_HIGH).build()
+        manager.notify(4819, notification)
+        prefs(c).edit().putLong("notificationAt", now()).apply()
+        return "native_notification_posted"
+    }
+
     private fun rpc(name: String, payload: JSONObject, token: String): String =
-        GeofenceRpcClient(BuildConfig.PROXIMITY_URL, BuildConfig.PROXIMITY_KEY, BuildConfig.CERCLY_STAGING)
+        GeofenceRpcClient(BuildConfig.PROXIMITY_URL, BuildConfig.PROXIMITY_KEY, BuildConfig.PROXIMITY_LOCAL_QA)
             .post(name, payload.toString(), token)
 
 }
