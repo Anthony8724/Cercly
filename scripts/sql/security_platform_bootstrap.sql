@@ -12,9 +12,11 @@ create or replace function auth.jwt() returns jsonb language sql stable as $$
 $$;
 alter table auth.users add column if not exists phone text;
 alter table auth.users add column if not exists email_confirmed_at timestamptz;
+alter table auth.users add column if not exists is_anonymous boolean not null default false;
+alter table auth.users add column if not exists banned_until timestamptz;
 create table if not exists auth.sessions (
   id uuid primary key, user_id uuid not null references auth.users(id) on delete cascade,
-  created_at timestamptz not null default now()
+  created_at timestamptz not null default now(), not_after timestamptz
 );
 grant select, insert, delete on auth.sessions to postgres;
 create table storage.buckets(id text primary key,name text,public boolean,file_size_limit bigint,allowed_mime_types text[]);

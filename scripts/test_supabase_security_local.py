@@ -177,7 +177,8 @@ def main():
         panel = ROOT / 'supabase/migrations/20261125215900_monetizacion_panel_resumen.sql'
         patrocinio = ROOT / 'supabase/migrations/20261126001850_monetizacion_patrocinios.sql'
         metricas = ROOT / 'supabase/migrations/20261126005705_monetizacion_metricas_patrocinio.sql'
-        posteriores = forward + [ugc] + comerciales + [play, panel, patrocinio, metricas]
+        difusion = ROOT / 'supabase/migrations/20261126022222_monetizacion_difusion_patrocinada.sql'
+        posteriores = forward + [ugc] + comerciales + [play, panel, patrocinio, metricas, difusion]
         if any(not p.is_file() for p in pending + posteriores):
             raise RuntimeError('Falta una migración revisada del manifiesto')
         if any(p.name > pending_names[-1] and p not in posteriores for p in migrations):
@@ -384,7 +385,7 @@ select jsonb_build_object(
 """
         audits_before_suites = sql('audits-before-suites', audit_integrity_query)
         for path in sorted((ROOT / 'supabase/tests').glob('*test.sql')):
-            if path.name in ('ugc_play_test.sql', 'monetizacion_planes_test.sql', 'monetizacion_patrocinios_test.sql', 'monetizacion_metricas_test.sql'):
+            if path.name in ('ugc_play_test.sql', 'monetizacion_planes_test.sql', 'monetizacion_patrocinios_test.sql', 'monetizacion_metricas_test.sql', 'monetizacion_difusion_test.sql'):
                 continue  # Se ejecutan tras sus respectivas migraciones.
             if args.restored_verification and path.name not in (
                     'auth_access_test.sql', 'security_access_test.sql',
@@ -433,6 +434,11 @@ select jsonb_build_object(
             sql(path.stem, path.read_text(), tap=True, user='supabase_admin')
             if before_suites != sql('data-after-metrics-tests', integrity_query):
                 raise RuntimeError('Métricas modificó datos preexistentes fuera de rollback')
+            sql(difusion.stem, difusion.read_text())
+            path = ROOT / 'supabase/tests/monetizacion_difusion_test.sql'
+            sql(path.stem, path.read_text(), tap=True, user='supabase_admin')
+            if before_suites != sql('data-after-diffusion-tests', integrity_query):
+                raise RuntimeError('Difusión modificó datos preexistentes fuera de rollback')
             probar_compras_concurrentes(sql)
             play_tests = subprocess.run(
                 ['node', '--test', 'scripts/test_play_billing_local.mjs'], cwd=ROOT,

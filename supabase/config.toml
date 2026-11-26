@@ -425,3 +425,6 @@ enabled = true
 
 [functions.calcular-ruta]
 verify_jwt = true
+
+[functions.procesar-difusion-patrocinada]
+verify_jwt = true

@@ -1,5 +1,7 @@
 import 'package:flutter/material.dart';
 
+import '../difusion/difusion_panel.dart';
+import '../difusion/difusion_service.dart';
 import '../promociones/widgets/patrocinios_admin.dart';
 import 'ugc_service.dart';
 import 'ugc_widgets.dart';
@@ -87,6 +89,8 @@ class _UgcScreenState extends State<UgcScreen> {
             child: const Text('Leer normas de publicación'),
           ),
         if (widget.administracion) const PatrociniosAdmin(),
+        if (widget.administracion && difusionPatrocinadaVisible)
+          const DifusionModeracion(),
         if (widget.administracion)
           DropdownButton<String>(
             value: _estado,

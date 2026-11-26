@@ -1,5 +1,8 @@
 import 'package:flutter/material.dart';
 
+import '../../difusion/difusion_panel.dart';
+import '../../difusion/difusion_service.dart';
+
 import '../../../shared/solicitud_comercial.dart';
 import '../../propietario/models/panel_propietario.dart';
 import '../../ugc/ugc_widgets.dart';
@@ -201,6 +204,12 @@ class _PatrociniosPropietarioState extends State<PatrociniosPropietario> {
                               : () => _reservar(promocion),
                           icon: const Icon(Icons.campaign_outlined),
                         ),
+                      ),
+                    if (difusionPatrocinadaVisible)
+                      DifusionPropietario(
+                        key: ValueKey(widget.negocioId),
+                        negocio: widget.negocioId,
+                        patrocinios: datos.historial,
                       ),
                     const SizedBox(height: 12),
                     Text(

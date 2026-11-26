@@ -5,6 +5,8 @@ import '../../../sky/sky_logo.dart';
 import '../../../sky/sky_backdrop.dart';
 import '../../../shared/widgets/patrocinio_riiote_footer.dart';
 
+import '../../difusion/difusion_preferencias_screen.dart';
+import '../../difusion/difusion_service.dart';
 import '../services/auth_service.dart';
 import 'account_mode_selector.dart';
 import 'account_settings_screen.dart';
@@ -230,6 +232,16 @@ class _MiCuentaScreenState extends State<MiCuentaScreen> {
                   icon: const Icon(Icons.tune_rounded),
                   label: const Text('Mis preferencias'),
                 ),
+                if (difusionPatrocinadaVisible)
+                  OutlinedButton.icon(
+                    onPressed: () => Navigator.of(context).push(
+                      MaterialPageRoute<void>(
+                        builder: (_) => const DifusionPreferenciasScreen(),
+                      ),
+                    ),
+                    icon: const Icon(Icons.campaign_outlined),
+                    label: const Text('Preferencias de difusión'),
+                  ),
                 FutureBuilder<bool>(
                   future: _relacionConNegocios,
                   builder: (context, snapshot) {
