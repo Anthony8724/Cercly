@@ -2,6 +2,9 @@ import 'dart:async';
 import 'dart:io';
 import 'dart:ui' as ui;
 
+import 'package:cercly/features/administracion/models/estadisticas_admin_model.dart';
+import 'package:cercly/features/administracion/screens/estadisticas_administrador_screen.dart';
+import 'package:cercly/features/administracion/services/estadisticas_administrador_service.dart';
 import 'package:cercly/features/auth/screens/account_mode_selector.dart';
 import 'package:cercly/features/auth/screens/auth_gate.dart';
 import 'package:cercly/features/auth/services/account_capabilities.dart';
@@ -20,6 +23,58 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 
 final _cafe = _negocio('cafe', 'Café del Parque');
 final _panaderia = _negocio('pan', 'Panadería El Mirador', pendiente: true);
+
+class _EstadisticasAdmin implements EstadisticasAdministradorService {
+  final solicitudes = <(TipoIndicadorAdmin, int)>[];
+
+  @override
+  Future<EstadisticasResumenModel> obtenerResumen({
+    int diasActivos = 30,
+  }) async {
+    const conteo = ConteoPorEstado(
+      total: 1,
+      pendientes: 0,
+      aprobados: 1,
+      rechazados: 0,
+    );
+    return EstadisticasResumenModel(
+      generadoEn: DateTime.utc(2026, 11, 26),
+      usuariosTotal: 1,
+      propietariosTotal: 0,
+      usuariosNormalesTotal: 0,
+      usuariosActivos: 1,
+      diasUsuarioActivo: diasActivos,
+      establecimientos: conteo,
+      solicitudes: conteo,
+      promocionesTotal: 1,
+      promocionesActivas: 1,
+    );
+  }
+
+  @override
+  Future<List<RegistroPeriodoModel>> obtenerRegistros({
+    required DateTime desde,
+    required DateTime hasta,
+    GranularidadRegistros granularidad = GranularidadRegistros.dia,
+  }) async => const [];
+
+  @override
+  Stream<List<DetalleEstadisticaItem>> streamDetalleIndicador(
+    TipoIndicadorAdmin tipo, {
+    int diasActivos = 30,
+  }) => Stream.fromFuture(
+    obtenerDetalleIndicador(tipo, diasActivos: diasActivos),
+  );
+
+  @override
+  Future<List<DetalleEstadisticaItem>> obtenerDetalleIndicador(
+    TipoIndicadorAdmin tipo, {
+    int diasActivos = 30,
+  }) async {
+    solicitudes.add((tipo, diasActivos));
+    return const [DetalleEstadisticaItem(titulo: 'Identidad sintética QA')];
+  }
+}
 
 EstablecimientoModel _negocio(
   String id,
@@ -467,6 +522,45 @@ void main() {
     expect(find.text('Selecciona un establecimiento'), findsNothing);
     await tester.pumpWidget(const SizedBox.shrink());
   });
+
+  testWidgets(
+    'la revocación cierra el detalle de estadísticas administrativas',
+    (tester) async {
+      SharedPreferences.setMockInitialValues({});
+      var actual = _admin;
+      final estadisticas = _EstadisticasAdmin();
+      await tester.pumpWidget(
+        MaterialApp(
+          home: AuthGate(
+            authStateChanges: Stream.value(_identidad('estadisticas-admin')),
+            intervaloRevalidacion: const Duration(seconds: 2),
+            cargarCapacidades: (_) async => actual,
+            construirNavegacion: (_, destino) =>
+                destino == DestinoCuenta.administrador
+                ? EstadisticasAdministradorScreen(service: estadisticas)
+                : Text(destino.name),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Usuarios activos'));
+      await tester.pumpAndSettle();
+      expect(find.text('Identidad sintética QA'), findsOneWidget);
+      expect(estadisticas.solicitudes, [
+        (TipoIndicadorAdmin.usuariosActivos, 30),
+      ]);
+
+      actual = _user;
+      await tester.pump(const Duration(seconds: 3));
+      await tester.pumpAndSettle();
+      expect(find.text('cuenta'), findsOneWidget);
+      expect(find.text('Identidad sintética QA'), findsNothing);
+      expect(estadisticas.solicitudes, [
+        (TipoIndicadorAdmin.usuariosActivos, 30),
+      ]);
+      await tester.pumpWidget(const SizedBox.shrink());
+    },
+  );
 
   testWidgets(
     '320 px, escala de texto 2, tema nocturno y etiquetas accesibles',

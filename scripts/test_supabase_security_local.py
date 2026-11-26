@@ -169,6 +169,7 @@ def main():
         # Las nuevas guardas cambian deliberadamente el contrato de publicación.
         # Probar primero la base completa y después migrar/probar el contrato UGC.
         ugc = ROOT / 'supabase/migrations/20261120034446_controles_ugc_cercly.sql'
+        estadisticas_admin = ROOT / 'supabase/migrations/20261125180000_admin_usuarios_activos_detalle.sql'
         comerciales = [ROOT / 'supabase/migrations' / nombre for nombre in (
             '20261125213337_monetizacion_planes_derechos.sql',
             '20261125213338_monetizacion_operaciones_locales.sql',
@@ -180,7 +181,7 @@ def main():
         difusion = ROOT / 'supabase/migrations/20261126022222_monetizacion_difusion_patrocinada.sql'
         proximidad = ROOT / 'supabase/migrations/20261126024942_proximidad_validacion_entrega.sql'
         play_licencia = ROOT / 'supabase/migrations/20261126122041_monetizacion_play_puerta_licencia.sql'
-        posteriores = forward + [ugc] + comerciales + [play, panel, patrocinio, metricas, difusion, proximidad, play_licencia]
+        posteriores = forward + [ugc, estadisticas_admin] + comerciales + [play, panel, patrocinio, metricas, difusion, proximidad, play_licencia]
         if any(not p.is_file() for p in pending + posteriores):
             raise RuntimeError('Falta una migración revisada del manifiesto')
         if any(p.name > pending_names[-1] and p not in posteriores for p in migrations):
@@ -387,7 +388,7 @@ select jsonb_build_object(
 """
         audits_before_suites = sql('audits-before-suites', audit_integrity_query)
         for path in sorted((ROOT / 'supabase/tests').glob('*test.sql')):
-            if path.name in ('ugc_play_test.sql', 'monetizacion_planes_test.sql', 'monetizacion_patrocinios_test.sql', 'monetizacion_metricas_test.sql', 'monetizacion_difusion_test.sql', 'proximidad_validacion_entrega_test.sql', 'monetizacion_play_puerta_licencia_test.sql'):
+            if path.name in ('ugc_play_test.sql', 'admin_estadisticas_alpha_test.sql', 'monetizacion_planes_test.sql', 'monetizacion_patrocinios_test.sql', 'monetizacion_metricas_test.sql', 'monetizacion_difusion_test.sql', 'proximidad_validacion_entrega_test.sql', 'monetizacion_play_puerta_licencia_test.sql'):
                 continue  # Se ejecutan tras sus respectivas migraciones.
             if args.restored_verification and path.name not in (
                     'auth_access_test.sql', 'security_access_test.sql',
@@ -411,6 +412,13 @@ select jsonb_build_object(
                 tap=True, user='supabase_admin')
             if before_suites != sql('data-after-ugc-tests', integrity_query):
                 raise RuntimeError('UGC modificó datos fuera de rollback')
+            sql(estadisticas_admin.stem, estadisticas_admin.read_text())
+            if before_suites != sql('data-after-admin-statistics-migration', integrity_query):
+                raise RuntimeError('Estadísticas administrativas modificó datos de Auth/public')
+            path = ROOT / 'supabase/tests/admin_estadisticas_alpha_test.sql'
+            sql(path.stem, path.read_text(), tap=True, user='supabase_admin')
+            if before_suites != sql('data-after-admin-statistics-tests', integrity_query):
+                raise RuntimeError('La suite administrativa modificó datos fuera de rollback')
             for path in comerciales:
                 sql(path.stem, path.read_text())
             if before_suites != sql('data-after-commercial-migrations', integrity_query):
