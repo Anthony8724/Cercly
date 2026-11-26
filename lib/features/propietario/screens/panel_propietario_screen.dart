@@ -13,6 +13,8 @@ import '../../establecimientos/screens/panel_establecimiento_screen.dart';
 import '../../promociones/models/promocion_model.dart';
 import '../../promociones/screens/promociones_establecimiento_screen.dart';
 import '../../promociones/widgets/patrocinios_propietario.dart';
+import '../billing/play_qa.dart';
+import '../billing/play_qa_panel.dart';
 import '../models/panel_propietario.dart';
 import '../services/panel_propietario_repository.dart';
 
@@ -579,6 +581,21 @@ class _PanelPropietarioScreenState extends State<PanelPropietarioScreen>
                       : null,
                 ),
               if (negocio != null) ...[
+                if (billingQaVisible && widget.usuarioId != null)
+                  PlayQaPanel(
+                    key: ValueKey((widget.usuarioId, negocio.id)),
+                    flujo: FlujoPlayQa(
+                      negocio: negocio.id,
+                      catalogo: catalogo.requireData.productos,
+                      dispositivo: PlayAndroidQa(),
+                      servidor: PlaySupabaseQa(widget.usuarioId!),
+                    ),
+                    nombreNegocio: negocio.nombre,
+                    puedeComprar:
+                        resumen.hasData && resumen.requireData.derecho == null,
+                    actualizarCompras: () =>
+                        setState(() => _cargarNegocio(negocio.id)),
+                  ),
                 if (resumen.connectionState != ConnectionState.done)
                   const _Cargando()
                 else if (resumen.hasError)

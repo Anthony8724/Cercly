@@ -428,3 +428,7 @@ verify_jwt = true
 
 [functions.procesar-difusion-patrocinada]
 verify_jwt = true
+
+[functions.play-billing]
+# Auth Supabase, OIDC Pub/Sub o secreto interno según la ruta del handler.
+verify_jwt = false

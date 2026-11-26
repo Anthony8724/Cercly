@@ -18,6 +18,7 @@ import 'sky/sky_theme.dart';
 
 const _qaAndroidLocal = bool.fromEnvironment('CERCLY_ANDROID_LOCAL_QA');
 const _qaProximidad = bool.fromEnvironment('CERCLY_ANDROID_PROXIMITY_QA');
+const _qaBilling = bool.fromEnvironment('CERCLY_ANDROID_BILLING_QA');
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -25,7 +26,11 @@ Future<void> main() async {
   const uiEvaluation = bool.fromEnvironment('CERCLY_UI_EVALUATION');
   const demoRelease = bool.fromEnvironment('CERCLY_DEMO_RELEASE');
   const staging = bool.fromEnvironment('CERCLY_STAGING');
-  if ((_qaProximidad && !_qaAndroidLocal) ||
+  if (((_qaProximidad || _qaBilling) && !_qaAndroidLocal) ||
+      (_qaBilling &&
+          (_qaProximidad ||
+              const bool.fromEnvironment('CERCLY_OWNER_LOCAL_SIMULATION') ||
+              const bool.fromEnvironment('CERCLY_DIFUSION_PATROCINADA'))) ||
       (_qaAndroidLocal &&
           (!kDebugMode ||
               kIsWeb ||

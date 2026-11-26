@@ -17,6 +17,12 @@ val firebaseUiEvaluation = "CERCLY_UI_EVALUATION=true" in firebaseBuildDefines
 val firebaseDemoRelease = "CERCLY_DEMO_RELEASE=true" in firebaseBuildDefines
 val isLocalAndroidQa = "CERCLY_ANDROID_LOCAL_QA=true" in firebaseBuildDefines
 val isLocalProximityQa = "CERCLY_ANDROID_PROXIMITY_QA=true" in firebaseBuildDefines
+val isLocalBillingQa = "CERCLY_ANDROID_BILLING_QA=true" in firebaseBuildDefines
+if (isLocalBillingQa && (!isLocalAndroidQa || isLocalProximityQa ||
+        "CERCLY_OWNER_LOCAL_SIMULATION=true" in firebaseBuildDefines ||
+        "CERCLY_DIFUSION_PATROCINADA=true" in firebaseBuildDefines)) {
+    throw GradleException("Billing QA requiere el APK local aislado y su propia configuración.")
+}
 if (isLocalProximityQa && !isLocalAndroidQa) {
     throw GradleException("La proximidad de prueba requiere el APK debug local.")
 }
@@ -66,6 +72,7 @@ android {
     val privateDefinePrefixes = listOf(
         "ORS_API_KEY=", "SUPABASE_SERVICE_ROLE_KEY=", "SUPABASE_SECRET_KEY=",
         "DATABASE_URL=", "DB_PASSWORD=", "POSTGRES_PASSWORD=",
+        "CERCLY_PLAY_", "GOOGLE_APPLICATION_CREDENTIALS=", "GOOGLE_PRIVATE_KEY=",
     )
     if (dartDefineEntries.any { entry ->
         privateDefinePrefixes.any { entry.startsWith(it) } && entry.substringAfter("=").isNotBlank()
@@ -90,7 +97,11 @@ android {
             throw GradleException("QA Android requiere Supabase local por loopback y una clave publicable.")
         }
         sourceSets.getByName("debug").apply {
-            manifest.srcFile(if (isLocalProximityQa) "src/localProximityQa/AndroidManifest.xml" else "src/localQa/AndroidManifest.xml")
+            manifest.srcFile(when {
+                isLocalBillingQa -> "src/localBillingQa/AndroidManifest.xml"
+                isLocalProximityQa -> "src/localProximityQa/AndroidManifest.xml"
+                else -> "src/localQa/AndroidManifest.xml"
+            })
             res.srcDir("src/localQa/res")
         }
     }
@@ -126,6 +137,11 @@ android {
     sourceSets.getByName("main").kotlin.setSrcDirs(listOf(
         if (isCerclyStaging) "src/staging/kotlin" else "src/productionCandidate/kotlin",
     ))
+    if (!isCerclyStaging) {
+        sourceSets.getByName("main").kotlin.srcDir(
+            if (isLocalBillingQa) "src/localBillingQa/kotlin" else "src/noBilling/kotlin",
+        )
+    }
     defaultConfig {
         buildConfigField("boolean", "PROXIMITY_LOCAL_QA", isLocalProximityQa.toString())
         buildConfigField("String", "PROXIMITY_URL", if (isLocalProximityQa) configuredSupabaseUrl!!.asBuildConfigString() else "\"\"")
@@ -255,6 +271,9 @@ flutter {
 }
 
 dependencies {
+    if (isLocalBillingQa) {
+        add("debugImplementation", "com.android.billingclient:billing:9.1.0")
+    }
     testImplementation("junit:junit:4.13.2")
     implementation("com.google.android.gms:play-services-location:21.2.0")
     coreLibraryDesugaring(

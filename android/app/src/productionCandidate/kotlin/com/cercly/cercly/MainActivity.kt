@@ -9,11 +9,13 @@ import android.provider.Settings
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
+import com.cercly.cercly.billing.BillingQaBridge
 import com.cercly.cercly.proximity.ProductionGeofencing as Engine
 
 class MainActivity : FlutterActivity() {
     private var pending: Map<String, String>? = null
     private var channel: MethodChannel? = null
+    private val billing = BillingQaBridge()
     override fun onCreate(state: android.os.Bundle?) {
         pending = payload(intent)
         super.onCreate(state)
@@ -21,6 +23,7 @@ class MainActivity : FlutterActivity() {
     override fun onResume() { super.onResume(); Engine.reconcile(this) }
     override fun configureFlutterEngine(engine: FlutterEngine) {
         super.configureFlutterEngine(engine)
+        billing.connect(this, engine.dartExecutor.binaryMessenger)
         channel = MethodChannel(engine.dartExecutor.binaryMessenger, "cercly/production_proximity").also { c ->
             c.setMethodCallHandler { call, result ->
                 when (call.method) {
@@ -65,6 +68,10 @@ class MainActivity : FlutterActivity() {
                 }
             }
         }
+    }
+    override fun cleanUpFlutterEngine(engine: FlutterEngine) {
+        billing.close()
+        super.cleanUpFlutterEngine(engine)
     }
     private fun openApplicationSettings(): Boolean = try {
         startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName")))
