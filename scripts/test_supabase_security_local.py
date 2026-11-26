@@ -174,7 +174,8 @@ def main():
             '20261125213338_monetizacion_operaciones_locales.sql',
         )]
         play = ROOT / 'supabase/migrations/20261125214746_monetizacion_play_verificacion_local.sql'
-        posteriores = forward + [ugc] + comerciales + [play]
+        panel = ROOT / 'supabase/migrations/20261125215900_monetizacion_panel_resumen.sql'
+        posteriores = forward + [ugc] + comerciales + [play, panel]
         if any(not p.is_file() for p in pending + posteriores):
             raise RuntimeError('Falta una migración revisada del manifiesto')
         if any(p.name > pending_names[-1] and p not in posteriores for p in migrations):
@@ -409,6 +410,7 @@ select jsonb_build_object(
                 sql(path.stem, path.read_text())
             if before_suites != sql('data-after-commercial-migrations', integrity_query):
                 raise RuntimeError('Monetización modificó datos preexistentes de Auth/public')
+            sql(panel.stem, panel.read_text())
             path = ROOT / 'supabase/tests/monetizacion_planes_test.sql'
             sql(path.stem, path.read_text(), tap=True, user='supabase_admin')
             if before_suites != sql('data-after-commercial-tests', integrity_query):

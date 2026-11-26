@@ -61,7 +61,13 @@ select throws_ok($$select public.monetizacion_crear_intencion(
   '42501', null, 'editar una ficha no autoriza a comprar');
 select throws_ok($$select public.monetizacion_resumen('a2000000-0000-4000-8000-000000000001')$$,
   '42501', null, 'el colaborador no autorizado tampoco consulta compras');
+select throws_ok($$select public.monetizacion_panel_resumen('a2000000-0000-4000-8000-000000000001')$$,
+  '42501', null, 'el editor sin permiso comercial tampoco consulta un período');
+select ok(not has_function_privilege('anon','public.monetizacion_panel_resumen(uuid)','execute'),
+  'el último período requiere autenticación');
 select pg_temp.sesion('a1000000-0000-4000-8000-000000000001');
+select is(public.monetizacion_panel_resumen('a2000000-0000-4000-8000-000000000001')->'ultimo_periodo',
+  'null'::jsonb,'un negocio sin derechos carece de período histórico');
 select results_eq($$select codigo, importe_centavos, dias, cupos, carrusel, permite_principal
   from public.monetizacion_planes()$$,
   $$values ('impulso', 400, 8, 1, 'rotacion', false), ('estandar', 800, 30, 6, 'sin_prioridad', false),
@@ -207,6 +213,12 @@ set local role authenticated;
 select pg_temp.sesion('a1000000-0000-4000-8000-000000000001');
 select is(public.monetizacion_resumen('a2000000-0000-4000-8000-000000000002')->'derecho_activo',
   'null'::jsonb,'el derecho vencido se excluye sin tarea programada');
+select is(public.monetizacion_panel_resumen('a2000000-0000-4000-8000-000000000002')->'ultimo_periodo'->>'estado',
+  'vencido','el panel distingue un derecho vencido de uno inexistente');
+select is(public.monetizacion_panel_resumen('a2000000-0000-4000-8000-000000000001')->'ultimo_periodo'->>'estado',
+  'reembolsada','el panel distingue un reembolso de un vencimiento');
+select ok(((public.monetizacion_panel_resumen('a2000000-0000-4000-8000-000000000002')->'ultimo_periodo') - array['estado','plan','vence_ec']) = '{}'::jsonb,
+  'el panel no recibe referencias de pago en el período histórico');
 select is((select count(*)::int from public.monetizacion_promociones_vigentes('a2000000-0000-4000-8000-000000000002')),
   0,'con derecho vencido deja de aparecer una promoción todavía vigente');
 select set_config('test.intencion_tardia', public.monetizacion_crear_intencion(

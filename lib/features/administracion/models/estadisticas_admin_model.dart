@@ -128,9 +128,7 @@ class RegistroPeriodoModel {
     final periodo = json['periodo'];
     final tipo = json['tipo_usuario'];
     if (periodo is! String || tipo is! String) {
-      throw const FormatException(
-        'Fila de registros con formato inesperado.',
-      );
+      throw const FormatException('Fila de registros con formato inesperado.');
     }
     return RegistroPeriodoModel(
       periodo: DateTime.parse(periodo),
@@ -138,4 +136,25 @@ class RegistroPeriodoModel {
       total: _entero(json, 'total'),
     );
   }
+}
+
+enum TipoIndicadorAdmin {
+  usuariosRegistrados,
+  propietarios,
+  usuariosActivos,
+  solicitudesPendientes,
+  establecimientos,
+  promocionesActivas,
+}
+
+class DetalleEstadisticaItem {
+  const DetalleEstadisticaItem({
+    required this.titulo,
+    this.subtitulo,
+    this.estado,
+  });
+
+  final String titulo;
+  final String? subtitulo;
+  final String? estado;
 }

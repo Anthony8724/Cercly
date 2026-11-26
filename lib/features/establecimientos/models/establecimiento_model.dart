@@ -15,6 +15,7 @@ class EstablecimientoModel {
     required this.zonaHoraria,
     this.estado = 'pendiente',
     this.publicable = false,
+    this.verificado = false,
   }) : horario = Map.unmodifiable({
          for (final entry in horario.entries)
            entry.key: List<TurnoHorario>.unmodifiable(entry.value),
@@ -63,6 +64,7 @@ class EstablecimientoModel {
   final String zonaHoraria;
   final String estado;
   final bool publicable;
+  final bool verificado;
 
   bool get requiereSolicitudCorreccion => estado == 'aprobado';
 
@@ -119,6 +121,7 @@ class EstablecimientoModel {
       zonaHoraria: datos['zona_horaria'] as String? ?? 'America/Guayaquil',
       estado: datos['estado'] as String? ?? 'pendiente',
       publicable: datos['publicable'] == true,
+      verificado: datos['verificado_en'] != null,
     );
   }
 }

@@ -130,6 +130,7 @@ class _PromocionesEstablecimientoScreenState
 
   Future<void> _eliminar(PromocionModel promocion) async {
     final confirmar = await showDialog<bool>(
+      useRootNavigator: false,
       context: context,
       builder: (context) {
         return AlertDialog(
