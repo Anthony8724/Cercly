@@ -29,7 +29,7 @@ from verificacion_restauracion_local import (STAGING_103_ALLOWED,STAGING_103_PLA
     compare_visibility,summarize_probes,check_tap,ALL_DATA_FINGERPRINT_SQL,build_production_103_plan,
     verify_recorded_cli_statements,PRODUCTION_103_REMAINING,PRODUCTION_103_MARKER,compare_privilege_detail,
     fingerprint_breakdown_sql,data_fingerprint_sql,FINGERPRINT_EXTRA_FLOAT_DIGITS,
-    plan_extension_function_owner_recovery,plan_database_acl_recovery,compare_acl_sets)
+    plan_extension_function_owner_recovery,plan_database_acl_recovery,compare_acl_sets,check_approved_exposure)
 IMAGE='public.ecr.aws/supabase/postgres@sha256:0450166354dc9c1d25f0322ac8b580774d4fb0184d2b087f6e4fe9499c66cf53'
 # Suites que dependen de migraciones EXCLUIDAS del lote; no aplican a este estado.
 EXCLUDED_SUITES={'monetizacion_difusion_test.sql':'20261126022222 excluida',
@@ -392,7 +392,8 @@ select coalesce(pg_temp.cercly_owner(),'');""")
  verify(owner_sub in users,'owner_control_user_exists')
  exposure,targets,probes_before=rls_probes(stranger_sub,owner_sub)
  exposure_failures,exposure_notes=evaluate_exposure(exposure)
- verify(not exposure_failures,'rls_exposure_invariants',{'failures':exposure_failures})
+ exposure_problems=check_approved_exposure(exposure,exposure_failures)
+ verify(not exposure_problems,'rls_exposure_invariants_exactly_approved_findings',{'problems':exposure_problems,'failures':exposure_failures})
  probe_failures=evaluate_probes(probes_before,exposure,targets['anon'])
  verify(not probe_failures,'rls_behavior_anon_stranger_owner',{'failures':probe_failures,'summary':summarize_probes(probes_before)})
  report['rls_before']={'exposure':exposure_notes,'summary':summarize_probes(probes_before),
@@ -413,7 +414,8 @@ select coalesce(pg_temp.cercly_owner(),'');""")
  stage='post_migration_rls'
  exposure2,targets2,probes_after=rls_probes(stranger_sub,owner_sub)
  exposure_failures,exposure_notes2=evaluate_exposure(exposure2)
- verify(not exposure_failures,'post_migration_rls_exposure_invariants',{'failures':exposure_failures})
+ exposure_problems=check_approved_exposure(exposure2,exposure_failures)
+ verify(not exposure_problems,'post_migration_rls_exposure_exactly_approved_findings',{'problems':exposure_problems,'failures':exposure_failures})
  probe_failures=evaluate_probes(probes_after,exposure2,targets2['anon'])
  verify(not probe_failures,'post_migration_rls_behavior',{'failures':probe_failures,'summary':summarize_probes(probes_after)})
  visibility_failures=compare_visibility(probes_before,probes_after)

@@ -162,6 +162,45 @@ class ExposureRules(unittest.TestCase):
         self.assertEqual(self.ev(relkind='v', security_invoker='true'), [])
 
 
+class ApprovedExposure(unittest.TestCase):
+    def rows(self, **changes):
+        from verificacion_restauracion_local import APPROVED_PRIOR_EXPOSURE_103
+        spec = copy.deepcopy(APPROVED_PRIOR_EXPOSURE_103[('realtime', 'subscription')]['row'])
+        row = dict(schema='realtime', name='subscription', security_invoker='false', **spec)
+        for k, v in changes.items():
+            if k.startswith('role_'):
+                rname, priv = k[5:].split('__'); row['roles'][rname][priv] = v
+            else:
+                row[k] = v
+        public = dict(schema='public', name='t', relkind='r', owner='postgres', rls=True, force_rls=False, extension_member=False,
+                      security_invoker='false', policies=1, roles={'anon': role(select=True), 'authenticated': role(select=True)})
+        return [row, public]
+
+    def check(self, rows):
+        from verificacion_restauracion_local import check_approved_exposure
+        return reasons(check_approved_exposure(rows, evaluate_exposure(rows)[0]))
+
+    def test_exact_spec_passes(self):
+        self.assertEqual(self.check(self.rows()), [])
+
+    def test_extra_privilege_rejected(self):
+        self.assertIn('APPROVED_OBJECT_SPEC_DIFFERS', self.check(self.rows(role_anon__insert=True)))
+        self.assertIn('APPROVED_OBJECT_SPEC_DIFFERS', self.check(self.rows(role_service_role__update=True)))
+        self.assertIn('APPROVED_OBJECT_SPEC_DIFFERS', self.check(self.rows(role_authenticated__truncate=True)))
+
+    def test_owner_policy_rls_changes_rejected(self):
+        self.assertEqual(self.check(self.rows(owner='postgres')), ['APPROVED_OBJECT_SPEC_DIFFERS'])
+        self.assertEqual(self.check(self.rows(policies=1)), ['APPROVED_OBJECT_SPEC_DIFFERS'])
+        self.assertEqual(sorted(self.check(self.rows(rls=True))), ['APPROVED_FINDING_CHANGED_OR_ABSENT', 'APPROVED_OBJECT_SPEC_DIFFERS'])
+
+    def test_new_finding_rejected(self):
+        rows = self.rows(); rows[1]['rls'] = False
+        self.assertEqual(self.check(rows), ['UNAPPROVED_EXPOSURE_FINDING'])
+
+    def test_missing_object_rejected(self):
+        self.assertIn('APPROVED_OBJECT_MISSING', self.check(self.rows()[1:]))
+
+
 def probe(rows):
     return [dict(schema='public', name=n, action=a, result=r) for n, a, r in rows]
 

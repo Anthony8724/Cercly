@@ -172,7 +172,7 @@ def verify_recorded_statements(recorded, read_migration, allowed):
 
 # --------------------------------------------------------------------- RLS
 EXPOSURE_SQL = """select coalesce(jsonb_agg(to_jsonb(x) order by x.schema,x.name),'[]'::jsonb) from (
- select n.nspname schema,c.relname name,c.relkind::text relkind,c.relrowsecurity rls,c.relforcerowsecurity force_rls,
+ select n.nspname schema,c.relname name,c.relkind::text relkind,pg_catalog.pg_get_userbyid(c.relowner) owner,c.relrowsecurity rls,c.relforcerowsecurity force_rls,
   exists(select 1 from pg_catalog.pg_depend d where d.classid='pg_catalog.pg_class'::regclass and d.objid=c.oid and d.deptype='e') extension_member,
   coalesce((select lower(o.option_value) from pg_catalog.pg_options_to_table(c.reloptions) o where o.option_name='security_invoker'),'false') security_invoker,
   (select count(*) from pg_catalog.pg_policy p where p.polrelid=c.oid) policies,
@@ -183,7 +183,7 @@ EXPOSURE_SQL = """select coalesce(jsonb_agg(to_jsonb(x) order by x.schema,x.name
      'update',has_any_column_privilege(r.oid,c.oid,'UPDATE'),
      'delete',c.relkind in ('r','p','v') and has_table_privilege(r.oid,c.oid,'DELETE'),
      'truncate',c.relkind in ('r','p') and has_table_privilege(r.oid,c.oid,'TRUNCATE')))
-   from pg_catalog.pg_roles r where r.rolname in ('anon','authenticated')) roles
+   from pg_catalog.pg_roles r where r.rolname in ('anon','authenticated','service_role')) roles
  from pg_catalog.pg_class c join pg_catalog.pg_namespace n on n.oid=c.relnamespace
  where n.nspname !~ '^pg_' and n.nspname<>'information_schema' and c.relkind in ('r','p','v','m')) x;"""
 
@@ -194,7 +194,7 @@ def evaluate_exposure(rows):
     for row in rows:
         label = row['schema'] + '.' + row['name']
         exposed = {role: p for role, p in (row['roles'] or {}).items()
-                   if p['usage'] and any(p[k] for k in ('select', 'insert', 'update', 'delete', 'truncate'))}
+                   if role in APP_ROLES and p['usage'] and any(p[k] for k in ('select', 'insert', 'update', 'delete', 'truncate'))}
         if not exposed:
             continue
         writes = {role: [k for k in ('insert', 'update', 'delete', 'truncate') if p[k]] for role, p in exposed.items()}
@@ -639,3 +639,37 @@ def function_acl_decode_query_any(raw_acl):
     """Expande cualquier aclitem[] explícito con aclexplode (funciones o base de datos)."""
     from comparar_funciones_respaldo import function_acl_decode_query
     return function_acl_decode_query(raw_acl)
+
+
+# Hallazgos previos aprobados por el titular (2026-11-28), especificación exacta y cerrada.
+_SELECT_ONLY = {'usage': True, 'select': True, 'insert': False, 'update': False, 'delete': False, 'truncate': False}
+APPROVED_PRIOR_EXPOSURE_103 = {
+    ('realtime', 'subscription'): {
+        'finding': {'object': 'realtime.subscription', 'reason': 'EXPOSED_TABLE_WITHOUT_RLS', 'roles': ['anon', 'authenticated']},
+        'row': {'relkind': 'r', 'owner': 'supabase_realtime_admin', 'rls': False, 'force_rls': False, 'policies': 0,
+                'extension_member': False,
+                'roles': {'anon': _SELECT_ONLY, 'authenticated': _SELECT_ONLY, 'service_role': _SELECT_ONLY}},
+    },
+}
+
+
+def check_approved_exposure(rows, failures, approved=APPROVED_PRIOR_EXPOSURE_103):
+    """Los hallazgos deben ser EXACTAMENTE los aprobados, con su especificación exacta."""
+    problems = []
+    expected = [spec['finding'] for spec in approved.values()]
+    for f in failures:
+        if f not in expected:
+            problems.append({'reason': 'UNAPPROVED_EXPOSURE_FINDING', 'finding': f})
+    for f in expected:
+        if f not in failures:
+            problems.append({'reason': 'APPROVED_FINDING_CHANGED_OR_ABSENT', 'finding': f})
+    index = {(r['schema'], r['name']): r for r in rows}
+    for key, spec in approved.items():
+        row = index.get(key)
+        if row is None:
+            problems.append({'reason': 'APPROVED_OBJECT_MISSING', 'object': '.'.join(key)}); continue
+        actual = {k: row.get(k) for k in spec['row'] if k != 'roles'}
+        actual['roles'] = row.get('roles')
+        if actual != spec['row']:
+            problems.append({'reason': 'APPROVED_OBJECT_SPEC_DIFFERS', 'object': '.'.join(key)})
+    return problems
