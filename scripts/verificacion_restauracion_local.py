@@ -864,3 +864,44 @@ def evaluate_before_after(before, after, must_pass_after):
         else:
             regressions.append({'suite': suite, 'reason': 'FAILS_DIFFERENTLY', 'before': b, 'after': a})
     return regressions, prior, new_failures
+
+
+CHANNELS_ON_PREFIX = ("begin;\nupdate cercly_notification_private.proximidad_controles set radar=true, geofencing=true, fcm=true;\n")
+CHANNEL_DIAGNOSTIC_SUITES = ('monetizacion_planes_test.sql', 'proximidad_validacion_entrega_test.sql',
+                             'fcm_promotions_rules_test.sql', 'geofencing_shared_test.sql')
+COMMERCIAL_RLS_SQL = """select coalesce(jsonb_agg(jsonb_build_object('table',n.nspname||'.'||c.relname,'rls',c.relrowsecurity) order by 1),'[]'::jsonb)
+ from pg_catalog.pg_class c join pg_catalog.pg_namespace n on n.oid=c.relnamespace
+ where c.relkind in ('r','p') and (n.nspname like 'cercly_comercial%' or n.nspname like '%metrica%' or c.relname like 'metricas%');"""
+
+
+def tap_detail(stdout):
+    plan = re.findall(r'^1\.\.(\d+)$', stdout, re.M)
+    ok = [int(x) for x in re.findall(r'^ok (\d+)\b', stdout, re.M)]
+    bad = {int(n): d for n, d in re.findall(r'^not ok (\d+) - (.*)$', stdout, re.M)}
+    return (int(plan[0]) if len(plan) == 1 else None), ok, bad
+
+
+def evaluate_channel_diagnostic(results, before_signatures, commercial_rls):
+    """results: {suite: (returncode, stdout, stderr)} con canales encendidos. Lista de problemas."""
+    problems = []
+    rc, out, err = results['monetizacion_planes_test.sql']
+    plan, ok, bad = tap_detail(out)
+    if rc != 0 or plan is None or sorted(ok + list(bad)) != list(range(1, plan + 1)) or set(bad) != {1}:
+        problems.append({'suite': 'monetizacion_planes_test.sql', 'reason': 'ONLY_ASSERTION_1_MAY_FAIL', 'failing': sorted(bad)})
+    if not commercial_rls or not all(x['rls'] for x in commercial_rls):
+        problems.append({'suite': 'monetizacion_planes_test.sql', 'reason': 'COMMERCIAL_TABLE_WITHOUT_RLS'})
+    rc, out, err = results['proximidad_validacion_entrega_test.sql']
+    _, ok, bad = tap_detail(out)
+    first = next((l.strip() for l in err.splitlines() if l.startswith('ERROR:')), '')
+    if rc == 0 or bad or first != 'ERROR:  relation "cercly_difusion_privado.configuracion" does not exist':
+        problems.append({'suite': 'proximidad_validacion_entrega_test.sql', 'reason': 'MUST_FAIL_ONLY_ON_EXCLUDED_SCHEMA', 'failing': sorted(bad), 'error': first})
+    required = {'fcm_promotions_rules_test.sql': {12, 17, 22, 23, 27}, 'geofencing_shared_test.sql': {13, 15, 16}}
+    for suite, must in required.items():
+        rc, out, err = results[suite]
+        _, ok, bad = tap_detail(out)
+        first = next((l.strip() for l in err.splitlines() if l.startswith('ERROR:')), '')
+        prior_error = before_signatures.get(suite, ['', [], ''])[2]
+        if bad or not must <= set(ok) or 'invalid input syntax for type uuid' in err or (rc != 0 and first != prior_error):
+            problems.append({'suite': suite, 'reason': 'RESERVATIONS_OR_REQUIRED_ASSERTIONS_FAIL', 'failing': sorted(bad),
+                             'missing_ok': sorted(must - set(ok)), 'error': first})
+    return problems

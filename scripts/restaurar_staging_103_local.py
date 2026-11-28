@@ -33,7 +33,8 @@ from verificacion_restauracion_local import (STAGING_103_ALLOWED,STAGING_103_PLA
     PLATFORM_SETTINGS_SQL,platform_setting_overrides,compare_platform_settings,
     PREEXISTING_COLUMNS_SQL,projected_fingerprint_sql,added_columns_nonnull_sql,compare_preexisting_data,tables_keeping_columns,
     CLEAN_TRUNCATE_TARGETS_SQL,migration_seed_statements,clean_truncate_sql,extract_harness_setup,
-    NEW_FEATURE_SUITES_103,tap_signature,evaluate_before_after)
+    NEW_FEATURE_SUITES_103,tap_signature,evaluate_before_after,CHANNELS_ON_PREFIX,CHANNEL_DIAGNOSTIC_SUITES,
+    COMMERCIAL_RLS_SQL,evaluate_channel_diagnostic)
 IMAGE='public.ecr.aws/supabase/postgres@sha256:0450166354dc9c1d25f0322ac8b580774d4fb0184d2b087f6e4fe9499c66cf53'
 # Suites que dependen de migraciones EXCLUIDAS del lote; no aplican a este estado.
 EXCLUDED_SUITES={'monetizacion_difusion_test.sql':'20261126022222 excluida',
@@ -50,6 +51,7 @@ parser.add_argument('--backup',required=True,type=pathlib.Path)
 parser.add_argument('--private-dir',required=True,type=pathlib.Path)
 parser.add_argument('--approved-plan',required=True,type=pathlib.Path)
 parser.add_argument('--recuperar-inventario-privilegios',action='store_true',help='Solo en destino aislado: reponer dueños de funciones de extensiones creadas por el operador y la ACL de base, exclusivamente desde el inventario archivado; exigir igualdad exacta')
+parser.add_argument('--diagnostico-canales',action='store_true',help='Solo en la base limpia local: si los problemas son exactamente las 4 suites de canales, repetirlas con canales encendidos dentro de una transacción con rollback y aplicar el criterio aprobado')
 parser.add_argument('--entorno',choices=('staging','produccion'),default='staging',help='Perfil del respaldo; el ensayo siempre es local')
 args=parser.parse_args()
 PROFILES={
@@ -528,7 +530,25 @@ select coalesce(pg_temp.cercly_owner(),'');""")
    'clean_before':info_before,'clean_after':info_after,
    'assertions_after':sum(v[1] for v in suites_after.values() if v[0]=='pass'),'excluded':EXCLUDED_SUITES}
  print('Evaluación antes/después:',json.dumps({'regresiones':regressions,'fallos_previos_identicos':[x['suite'] for x in prior_failures],'nuevas_que_no_pasan':new_failures},ensure_ascii=False)[:6000],flush=True)
- verify(not regressions and not new_failures,'pgtap_no_regression_and_new_features_pass',{'regressions':regressions,'new_failures':new_failures,'prior':prior_failures})
+ problem_suites=sorted({x['suite'] for x in regressions+new_failures})
+ if problem_suites and args.diagnostico_canales and problem_suites==sorted(CHANNEL_DIAGNOSTIC_SUITES) and all(x.get('reason')=='FAILS_DIFFERENTLY' for x in regressions):
+  stage='channel_diagnostic_clean_after'
+  diag_results={}
+  for suite in CHANNEL_DIAGNOSTIC_SUITES:
+   text=CHANNELS_ON_PREFIX+(ROOT/'supabase'/'tests'/suite).read_text()
+   r=subprocess.run(['podman','--remote=false','exec','-i',name,'psql','-X','-At','-h','127.0.0.1','-U','supabase_admin','-d','cercly_limpia','-v','ON_ERROR_STOP=1'],input=text.encode(),capture_output=True,env=env,timeout=300)
+   diag_results[suite]=(r.returncode,r.stdout.decode(),r.stderr.decode())
+  verify(sql("select radar or geofencing or fcm from cercly_notification_private.proximidad_controles;",db='cercly_limpia').splitlines()[-1]=='f','channels_back_off_after_rollback')
+  commercial_rls=json.loads(sql(COMMERCIAL_RLS_SQL,db='cercly_limpia').splitlines()[-1])
+  channel_problems=evaluate_channel_diagnostic(diag_results,suites_before,commercial_rls)
+  summary={s_:{'exit':v[0],'not_ok':sorted(int(n) for n in re.findall(r'^not ok (\d+)',v[1],re.M)),'ok':len(re.findall(r'^ok \d+',v[1],re.M)),
+    'error':next((l.strip() for l in v[2].splitlines() if l.startswith('ERROR:')),'')} for s_,v in diag_results.items()}
+  print('Diagnóstico con canales encendidos (rollback):',json.dumps(summary,ensure_ascii=False),flush=True)
+  print('Tablas comerciales/métricas y RLS:',json.dumps(commercial_rls,ensure_ascii=False),flush=True)
+  verify(not channel_problems,'channel_diagnostic_meets_approved_criteria',{'problems':channel_problems,'summary':summary})
+  report['channel_diagnostic']={'summary':summary,'commercial_rls':commercial_rls,'known_incompatibilities':problem_suites}
+ else:
+  verify(not regressions and not new_failures,'pgtap_no_regression_and_new_features_pass',{'regressions':regressions,'new_failures':new_failures,'prior':prior_failures})
  pending=['PostgREST/HTTP, Auth GoTrue, Storage y Edge no se ejercitan en este contenedor',
   'Suites de difusión y puerta Play omitidas: dependen de migraciones excluidas']
  for key in ['failed_stage','failure_category','failure_exit_code','failure_sqlstate','encrypted_diagnostic']:

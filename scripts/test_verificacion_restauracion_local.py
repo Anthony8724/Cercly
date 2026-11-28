@@ -364,6 +364,39 @@ class BeforeAfterSuites(unittest.TestCase):
         self.assertEqual(evaluate_before_after(before, {k: v for k, v in ok_after.items() if k != 'c'}, ('n',))[0][0]['reason'], 'SUITE_MISSING_ON_ONE_SIDE')
 
 
+class ChannelDiagnostic(unittest.TestCase):
+    def results(self, **over):
+        planes = '1..3\nnot ok 1 - siete\nok 2 - a\nok 3 - b\n'
+        prox = 'ok 1 - a\n'
+        fcm = ''.join(f'ok {i} - x\n' for i in range(1, 30)) + '1..29\n'
+        geo = ''.join(f'ok {i} - x\n' for i in range(1, 18)) + '1..17\n'
+        r = {'monetizacion_planes_test.sql': (0, planes, ''),
+             'proximidad_validacion_entrega_test.sql': (3, prox, 'ERROR:  relation "cercly_difusion_privado.configuracion" does not exist\n'),
+             'fcm_promotions_rules_test.sql': (0, fcm, ''), 'geofencing_shared_test.sql': (0, geo, '')}
+        r.update(over); return r
+
+    def ev(self, results, rls=None, before=None):
+        from verificacion_restauracion_local import evaluate_channel_diagnostic
+        return reasons(evaluate_channel_diagnostic(results, before or {}, rls if rls is not None else [{'table': 'cercly_comercial_privado.planes', 'rls': True}]))
+
+    def test_success(self):
+        self.assertEqual(self.ev(self.results()), [])
+
+    def test_prior_identical_error_tolerated_only_if_required_pass(self):
+        fcm = ''.join(f'ok {i} - x\n' for i in range(1, 28))
+        before = {'fcm_promotions_rules_test.sql': ['fail', [], 'ERROR:  Debes aceptar las normas']}
+        self.assertEqual(self.ev(self.results(**{'fcm_promotions_rules_test.sql': (3, fcm, 'ERROR:  Debes aceptar las normas\n')}), before=before), [])
+        self.assertEqual(self.ev(self.results(**{'fcm_promotions_rules_test.sql': (3, fcm, 'ERROR:  otro\n')}), before=before), ['RESERVATIONS_OR_REQUIRED_ASSERTIONS_FAIL'])
+
+    def test_rejections(self):
+        self.assertEqual(self.ev(self.results(**{'monetizacion_planes_test.sql': (0, '1..3\nnot ok 1 - s\nnot ok 2 - a\nok 3 - b\n', '')})), ['ONLY_ASSERTION_1_MAY_FAIL'])
+        self.assertEqual(self.ev(self.results(), rls=[{'table': 'x', 'rls': False}]), ['COMMERCIAL_TABLE_WITHOUT_RLS'])
+        self.assertEqual(self.ev(self.results(**{'proximidad_validacion_entrega_test.sql': (3, 'not ok 1 - a\n', 'ERROR:  relation "cercly_difusion_privado.configuracion" does not exist\n')})), ['MUST_FAIL_ONLY_ON_EXCLUDED_SCHEMA'])
+        self.assertEqual(self.ev(self.results(**{'proximidad_validacion_entrega_test.sql': (3, 'ok 1 - a\n', 'ERROR:  otra cosa\n')})), ['MUST_FAIL_ONLY_ON_EXCLUDED_SCHEMA'])
+        self.assertEqual(self.ev(self.results(**{'geofencing_shared_test.sql': (3, 'ok 1 - x\n', 'ERROR:  invalid input syntax for type uuid: ""\n')})), ['RESERVATIONS_OR_REQUIRED_ASSERTIONS_FAIL'])
+        self.assertEqual(self.ev(self.results(**{'fcm_promotions_rules_test.sql': (0, '1..2\nok 1 - a\nnot ok 2 - b\n', '')})), ['RESERVATIONS_OR_REQUIRED_ASSERTIONS_FAIL'])
+
+
 class PlanAgainstRepository(unittest.TestCase):
     def test_closed_plan_reconstructs_from_base(self):
         git = lambda *a: subprocess.run(['git', '-C', str(ROOT), *a], capture_output=True, text=True, check=True).stdout
