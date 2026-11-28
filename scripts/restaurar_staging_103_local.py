@@ -485,17 +485,24 @@ select coalesce(pg_temp.cercly_owner(),'');""")
   stmts=migration_seed_statements(read_base_migration(version)[1])
   if stmts:
    sql_clean('begin; set local search_path=public,extensions;\n'+';\n'.join(stmts)+';\ncommit;');seed_count+=len(stmts)
+ clean_catalog={label:json.loads(sql_clean('begin read only; set local search_path=pg_catalog; '+wrapped(q)+' commit;')) for label,q in QUERIES.items()}
+ migrated_catalog={label:json.loads(sql('begin read only; set local search_path=pg_catalog; '+wrapped(q)+' commit;')) for label,q in QUERIES.items()}
+ structure_diff=sorted(label for label in QUERIES if clean_catalog[label]!=migrated_catalog[label])
+ verify(not structure_diff,'clean_database_structure_equals_migrated_copy',{'differing_catalogs':structure_diff})
  harness_steps=extract_harness_setup(SCRIPTS/'test_supabase_security_local.py',ROOT)
  for label,text,user in harness_steps:
   sql(text,db='cercly_limpia',user=user,verbose=True)
  users_clean=json_clean("select coalesce(jsonb_agg(email order by email),'[]'::jsonb) from auth.users;")
  verify(users_clean and all(e.endswith('@cercly.test') for e in users_clean),'clean_database_only_synthetic_users',{'users':users_clean})
- clean_catalog={label:json.loads(sql_clean('begin read only; set local search_path=pg_catalog; '+wrapped(q)+' commit;')) for label,q in QUERIES.items()}
- migrated_catalog={label:json.loads(sql('begin read only; set local search_path=pg_catalog; '+wrapped(q)+' commit;')) for label,q in QUERIES.items()}
- structure_diff=sorted(label for label in QUERIES if clean_catalog[label]!=migrated_catalog[label])
- verify(not structure_diff,'clean_database_structure_equals_migrated_copy',{'differing_catalogs':structure_diff})
+ after_harness_functions=json.loads(sql_clean('begin read only; set local search_path=pg_catalog; '+wrapped(QUERIES['functions'])+' commit;'))
+ before_sig={(f['schema'],f['signature']):f for f in clean_catalog['functions']}
+ harness_function_changes=sorted(f['signature']+(' (nueva)' if (f['schema'],f['signature']) not in before_sig else ' (reemplazada)')
+   for f in after_harness_functions if before_sig.get((f['schema'],f['signature']))!=f)
+ removed=sorted(k[1] for k in set(before_sig)-{(f['schema'],f['signature']) for f in after_harness_functions})
+ verify(not removed,'harness_setup_removes_no_function',{'removed':removed})
+ print('Base limpia: estructura = copia migrada; pasos del harness',[x[0] for x in harness_steps],'usuarios sinteticos',len(users_clean),'funciones del harness',harness_function_changes,flush=True)
  report['clean_database']={'tables_truncated':len(targets),'seed_insert_statements':seed_count,'migrations_replayed_for_seed':len(applied),
-   'harness_setup_steps':[x[0] for x in harness_steps],'synthetic_users':len(users_clean)}
+   'harness_setup_steps':[x[0] for x in harness_steps],'synthetic_users':len(users_clean),'harness_function_changes':harness_function_changes}
  stage='post_migration_pgtap_clean'
  sql_clean('create extension if not exists pgtap with schema extensions;')
  before_suites=json_clean(ALL_DATA_FINGERPRINT_SQL)
