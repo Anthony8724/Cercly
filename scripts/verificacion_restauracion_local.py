@@ -527,3 +527,27 @@ def compare_privilege_detail(source_detail, restored_detail):
     if any(fn.values()):
         out['functions'] = fn
     return out
+
+
+def fingerprint_breakdown_sql(schema, table, columns):
+    """Solo hashes: huella independiente del orden (md5 por fila) y huella por columna."""
+    q = lambda s: '"' + s.replace('"', '""') + '"'
+    rel = q(schema) + '.' + q(table)
+    parts = ["'_rows_unordered',(select md5(coalesce(string_agg(h,'' order by h collate \"C\"),'')) from (select md5(to_jsonb(t)::text) h from " + rel + " t) x)",
+             "'_rows_ordered_C',(select md5(coalesce(string_agg(j::text,E'\\n' order by j::text collate \"C\"),'')) from (select to_jsonb(t) j from " + rel + " t) x)"]
+    for c in columns:
+        parts.append(literal(c) + ",(select md5(coalesce(string_agg(v,E'\\n' order by v collate \"C\"),'')) from (select coalesce(to_jsonb(t." + q(c) + ")::text,'null') v from " + rel + " t) x)")
+    return 'select json_build_object(' + ','.join(parts) + ');'
+
+
+FINGERPRINT_EXTRA_FLOAT_DIGITS = 3
+
+
+def data_fingerprint_sql(schema, table, extra_float_digits=None):
+    """Huella de datos; con extra_float_digits=3 los float4/float8 se escriben exactos."""
+    from cercly_backup_catalog import fingerprint
+    if extra_float_digits is None:
+        return fingerprint(schema, table)
+    if extra_float_digits not in (FINGERPRINT_EXTRA_FLOAT_DIGITS,):
+        raise ValueError('UNSUPPORTED_FINGERPRINT_FLOAT_DIGITS')
+    return f'set local extra_float_digits={extra_float_digits}; ' + fingerprint(schema, table)

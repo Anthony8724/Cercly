@@ -397,6 +397,25 @@ create table qa_priv.secreta(id int); insert into qa_priv.secreta values (1); gr
         self.assertNotEqual(r.returncode, 0)
         self.assertEqual(q("select count(*) from supabase_migrations.schema_migrations;").strip(), '4')
 
+    def test_real_float_fingerprint_exact(self):
+        from verificacion_restauracion_local import data_fingerprint_sql
+        self.sql("create table qa_pub.coords(id int, lat float8); insert into qa_pub.coords values (1, 0.1::float8+0.2::float8), (2, -0.5817653);"
+                 "create table qa_pub.coords_mal(id int, lat float8); insert into qa_pub.coords_mal values (1, 0.3::float8), (2, -0.5817653);")
+        try:
+            fp = lambda t, efd, src_efd=None: json.loads(self.sql(('set extra_float_digits=%d; ' % src_efd if src_efd is not None else '') + 'begin; ' + data_fingerprint_sql('qa_pub', t, efd) + ' commit;').splitlines()[-1])
+            # Con efd=0 (como Producción) 0.1+0.2 y 0.3 son indistinguibles: la huella con pérdida no detecta el cambio.
+            self.assertEqual(fp('coords', None, 0)['md5'], fp('coords_mal', None, 0)['md5'])
+            # Con efd=3 la huella es exacta y rechaza el valor que difiere en la última cifra.
+            self.assertNotEqual(fp('coords', 3)['md5'], fp('coords_mal', 3)['md5'])
+            # La huella exacta no depende del ajuste de la sesión.
+            self.assertEqual(fp('coords', 3, 0), fp('coords', 3, 1))
+            # La huella con pérdida (fuente efd=0) difiere de la exacta del destino: el fallo observado.
+            self.assertNotEqual(fp('coords', None, 0)['md5'], fp('coords', 3)['md5'])
+            with self.assertRaises(ValueError):
+                data_fingerprint_sql('qa_pub', 'coords', 0)
+        finally:
+            self.sql('drop table qa_pub.coords, qa_pub.coords_mal;')
+
     def test_real_probes_clean_fixture(self):
         probes, targets = self.probes()
         exposure = self.qa(self.sql_json(EXPOSURE_SQL))

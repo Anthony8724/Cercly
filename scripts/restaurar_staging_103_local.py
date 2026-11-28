@@ -27,7 +27,8 @@ from verificacion_restauracion_local import (STAGING_103_ALLOWED,STAGING_103_PLA
     sequence_state_sql,build_staging_103_plan,verify_rehearsal_output,verify_migration_history,
     verify_recorded_statements,EXPOSURE_SQL,evaluate_exposure,targets_sql,probe_sql,evaluate_probes,
     compare_visibility,summarize_probes,check_tap,ALL_DATA_FINGERPRINT_SQL,build_production_103_plan,
-    verify_recorded_cli_statements,PRODUCTION_103_REMAINING,PRODUCTION_103_MARKER,compare_privilege_detail)
+    verify_recorded_cli_statements,PRODUCTION_103_REMAINING,PRODUCTION_103_MARKER,compare_privilege_detail,
+    fingerprint_breakdown_sql,data_fingerprint_sql,FINGERPRINT_EXTRA_FLOAT_DIGITS)
 IMAGE='public.ecr.aws/supabase/postgres@sha256:0450166354dc9c1d25f0322ac8b580774d4fb0184d2b087f6e4fe9499c66cf53'
 # Suites que dependen de migraciones EXCLUIDAS del lote; no aplican a este estado.
 EXCLUDED_SUITES={'monetizacion_difusion_test.sql':'20261126022222 excluida',
@@ -49,11 +50,11 @@ parser.add_argument('--entorno',choices=('staging','produccion'),default='stagin
 args=parser.parse_args()
 PROFILES={
  'staging':dict(ref='dlajxviqhkdcqnmczhvr',bundle='staging-database-bundle.tar.gpg',cred_prefix='cercly-staging-103-',
-   allowed=STAGING_103_ALLOWED,marker='CERCly_51_PASS',image=IMAGE,
+   allowed=STAGING_103_ALLOWED,marker='CERCly_51_PASS',image=IMAGE,fingerprint_efd_required=False,
    build=lambda prior,read:build_staging_103_plan(prior,list(STAGING_103_ALLOWED),read),
    recorded=lambda rows,read:verify_recorded_statements(rows,read,STAGING_103_ALLOWED)),
  'produccion':dict(ref='aimubazregckmjchnszf',bundle='production-database-bundle.tar.gpg',cred_prefix='cercly-prod-103-',
-   allowed=PRODUCTION_103_REMAINING,marker=PRODUCTION_103_MARKER,image='docker.io/supabase/postgres@sha256:5a4314708484bec672de2c09653a5c01fb1c84a998564ac231b0325e2238ed5b',
+   allowed=PRODUCTION_103_REMAINING,marker=PRODUCTION_103_MARKER,fingerprint_efd_required=True,image='docker.io/supabase/postgres@sha256:5a4314708484bec672de2c09653a5c01fb1c84a998564ac231b0325e2238ed5b',
    build=build_production_103_plan,
    recorded=lambda rows,read:verify_recorded_cli_statements(rows,read,PRODUCTION_103_REMAINING))}
 PROFILE=PROFILES[args.entorno]
@@ -317,12 +318,21 @@ try:
    fail('CATALOG_MISMATCH_'+label.upper(),detail)
   else:verify(True,'catalog_'+label)
  stage='data_verification'
+ efd=source.get('fingerprint_extra_float_digits')
+ verify(efd in (None,FINGERPRINT_EXTRA_FLOAT_DIGITS) and (efd is not None or not PROFILE['fingerprint_efd_required']),'fingerprint_float_representation_exact')
  data_check_index=0
  for x in source['relations']:
   key=x['schema']+'.'+x['name']
   if key not in source_data:continue
-  actual=json.loads(sql('begin read only; set local search_path=pg_catalog; '+fingerprint(x['schema'],x['name'])+' commit;'))
-  data_check_index+=1;verify(actual==source_data[key],'data_fingerprint_'+str(data_check_index))
+  actual=json.loads(sql('begin read only; set local search_path=pg_catalog; '+data_fingerprint_sql(x['schema'],x['name'],efd)+' commit;'))
+  data_check_index+=1
+  if actual!=source_data[key]:
+   cols=[c['attname'] for c in source['columns'] if c['schema']==x['schema'] and c['name']==x['name']]
+   breakdown=json.loads(sql('begin read only; set local search_path=pg_catalog; '+fingerprint_breakdown_sql(x['schema'],x['name'],cols)+' commit;'))
+   print('Huella distinta',key,'count_src/rest',source_data[key]['count'],actual['count'],'desglose_restaurado(hashes):',json.dumps(breakdown,ensure_ascii=False),flush=True)
+   exact=json.loads(sql('begin read only; set local search_path=pg_catalog; set local extra_float_digits=3; '+fingerprint_breakdown_sql(x['schema'],x['name'],cols)+' commit;'))
+   print('Huella exacta',key,'desglose_restaurado_efd3(hashes):',json.dumps(exact,ensure_ascii=False),flush=True)
+  verify(actual==source_data[key],'data_fingerprint_'+str(data_check_index))
  verify(data_check_index==len(source_data),'all_archived_fingerprints')
  stage='sequences_verification'
  sequence_failures=compare_sequences(source['sequences'],restored['sequences'],source['sequence_state'],
