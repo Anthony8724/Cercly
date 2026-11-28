@@ -416,6 +416,58 @@ create table qa_priv.secreta(id int); insert into qa_priv.secreta values (1); gr
         finally:
             self.sql('drop table qa_pub.coords, qa_pub.coords_mal;')
 
+    def test_real_archived_privilege_inventory_recovery(self):
+        from verificacion_restauracion_local import (plan_extension_function_owner_recovery, plan_database_acl_recovery,
+                                                     compare_acl_sets, function_acl_decode_query_any)
+        op = 'cercly_restore_operator_' + uuid.uuid4().hex[:8]
+        src, dst = 'inv_src_' + uuid.uuid4().hex[:6], 'inv_dst_' + uuid.uuid4().hex[:6]
+        fn_sql = ("select coalesce(jsonb_agg(to_jsonb(x) order by x.schema,x.signature),'[]'::jsonb) from (select n.nspname schema,p.oid::regprocedure::text signature,"
+                  "pg_get_userbyid(p.proowner) owner,p.proacl::text acl,p.prokind::text prokind,(select e.extname from pg_depend d join pg_extension e on e.oid=d.refobjid "
+                  "where d.classid='pg_proc'::regclass and d.objid=p.oid and d.refclassid='pg_extension'::regclass and d.deptype='e') extension from pg_proc p "
+                  "join pg_namespace n on n.oid=p.pronamespace where n.nspname='inv') x;")
+        db_sql = "select coalesce(jsonb_agg(to_jsonb(x)),'[]'::jsonb) from (select pg_get_userbyid(datdba) owner,datacl::text acl from pg_database where datname=current_database()) x;"
+        q = lambda db, text, user='supabase_admin': self.podman(['exec', '-i', self.name, 'psql', '-X', '-qAt', '-h', '127.0.0.1', '-U', user, '-d', db, '--set=ON_ERROR_STOP=1'], text.encode()).decode().strip()
+        j = lambda db, text: json.loads(q(db, text).splitlines()[-1])
+        decode = lambda raw: json.loads(q(dst, function_acl_decode_query_any(raw)))
+        strip = lambda rows: [{k: v for k, v in r.items() if k != 'prokind'} for r in rows]
+        self.sql(f'create role {op} login superuser; create database {src} owner postgres; create database {dst} owner postgres;')
+        q(src, "create schema inv; create extension pgcrypto with schema inv;"
+               "grant execute on all functions in schema inv to postgres with grant option; grant execute on all functions in schema inv to authenticated;"
+               "do $$ declare f regprocedure; begin for f in select p.oid::regprocedure from pg_proc p join pg_depend d on d.objid=p.oid and d.classid='pg_proc'::regclass and d.deptype='e' "
+               "join pg_extension e on e.oid=d.refobjid and e.extname='pgcrypto' loop execute format('alter routine %s owner to postgres',f); end loop; end $$;"
+               f"grant create on database {src} to authenticated; revoke temporary on database {src} from public;")
+        inv_fn, inv_db = strip(j(src, fn_sql)), j(src, db_sql)
+        self.assertTrue(any('postgres=X*/postgres' in (r['acl'] or '') for r in inv_fn))  # entradas fusionadas del dueño
+        dump = self.podman(['exec', self.name, 'pg_dump', '-h', '127.0.0.1', '-U', 'supabase_admin', '-d', src, '-Fc'])
+        self.podman(['exec', '-i', self.name, 'pg_restore', '-h', '127.0.0.1', '-U', op, '-d', dst, '--single-transaction', '--exit-on-error'], dump)
+        restored = j(dst, fn_sql)
+        self.assertTrue(all(r['owner'] == op for r in restored))  # el fallo observado: dueño = operador
+        self.assertTrue(compare_acl_sets(inv_fn, strip(restored), ('schema', 'signature'), decode))
+        self.assertTrue(compare_acl_sets(inv_db, j(dst, db_sql), ('owner',), decode))
+        # Rechazos del planificador.
+        bad = copy.deepcopy(restored); bad[0]['owner'] = 'supabase_admin'
+        with self.assertRaises(ValueError): plan_extension_function_owner_recovery(inv_fn, bad, op)
+        with self.assertRaises(ValueError): plan_extension_function_owner_recovery(inv_fn[1:], restored, op)
+        bad = copy.deepcopy(restored); bad[0]['extension'] = None
+        with self.assertRaises(ValueError): plan_extension_function_owner_recovery(inv_fn, bad, op)
+        bad = copy.deepcopy(inv_db); bad[0]['acl'] = bad[0]['acl'].replace('authenticated=C/postgres', 'authenticated=C/supabase_admin')
+        with self.assertRaises(ValueError): plan_database_acl_recovery(bad, j(dst, db_sql), decode)
+        # Caso real: se repone desde el inventario y coincide EXACTAMENTE como conjunto.
+        plan = plan_extension_function_owner_recovery(inv_fn, restored, op)
+        self.assertEqual(plan['change_count'], len(restored))
+        q(dst, 'begin; set local search_path=pg_catalog;\n' + plan['sql'] + '\ncommit;')
+        q(dst, plan_database_acl_recovery(inv_db, j(dst, db_sql), decode)['sql'])
+        self.assertEqual(compare_acl_sets(inv_fn, strip(j(dst, fn_sql)), ('schema', 'signature'), decode), [])
+        self.assertEqual(compare_acl_sets(inv_db, j(dst, db_sql), ('owner',), decode), [])
+        # Un grant extra o faltante después de reponer se detecta.
+        q(dst, f'grant create on database {dst} to anon;')
+        self.assertEqual([d['reason'] for d in compare_acl_sets(inv_db, j(dst, db_sql), ('owner',), decode)], ['ACL_ENTRIES_DIFFER'])
+        q(dst, f'revoke create on database {dst} from anon; revoke create on database {dst} from authenticated;')
+        self.assertEqual([d['reason'] for d in compare_acl_sets(inv_db, j(dst, db_sql), ('owner',), decode)], ['ACL_ENTRIES_DIFFER'])
+        q(dst, "grant execute on function inv.armor(bytea) to anon;")
+        self.assertEqual([d['reason'] for d in compare_acl_sets(inv_fn, strip(j(dst, fn_sql)), ('schema', 'signature'), decode)], ['ACL_ENTRIES_DIFFER'])
+        self.sql(f'drop database {src}; drop database {dst};')
+
     def test_real_probes_clean_fixture(self):
         probes, targets = self.probes()
         exposure = self.qa(self.sql_json(EXPOSURE_SQL))

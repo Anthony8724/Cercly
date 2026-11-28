@@ -28,7 +28,8 @@ from verificacion_restauracion_local import (STAGING_103_ALLOWED,STAGING_103_PLA
     verify_recorded_statements,EXPOSURE_SQL,evaluate_exposure,targets_sql,probe_sql,evaluate_probes,
     compare_visibility,summarize_probes,check_tap,ALL_DATA_FINGERPRINT_SQL,build_production_103_plan,
     verify_recorded_cli_statements,PRODUCTION_103_REMAINING,PRODUCTION_103_MARKER,compare_privilege_detail,
-    fingerprint_breakdown_sql,data_fingerprint_sql,FINGERPRINT_EXTRA_FLOAT_DIGITS)
+    fingerprint_breakdown_sql,data_fingerprint_sql,FINGERPRINT_EXTRA_FLOAT_DIGITS,
+    plan_extension_function_owner_recovery,plan_database_acl_recovery,compare_acl_sets)
 IMAGE='public.ecr.aws/supabase/postgres@sha256:0450166354dc9c1d25f0322ac8b580774d4fb0184d2b087f6e4fe9499c66cf53'
 # Suites que dependen de migraciones EXCLUIDAS del lote; no aplican a este estado.
 EXCLUDED_SUITES={'monetizacion_difusion_test.sql':'20261126022222 excluida',
@@ -46,6 +47,7 @@ parser.add_argument('--recuperar-propietarios-archivados',action='store_true',he
 parser.add_argument('--backup',required=True,type=pathlib.Path)
 parser.add_argument('--private-dir',required=True,type=pathlib.Path)
 parser.add_argument('--approved-plan',required=True,type=pathlib.Path)
+parser.add_argument('--recuperar-inventario-privilegios',action='store_true',help='Solo en destino aislado: reponer dueños de funciones de extensiones creadas por el operador y la ACL de base, exclusivamente desde el inventario archivado; exigir igualdad exacta')
 parser.add_argument('--entorno',choices=('staging','produccion'),default='staging',help='Perfil del respaldo; el ensayo siempre es local')
 args=parser.parse_args()
 PROFILES={
@@ -338,6 +340,22 @@ try:
  sequence_failures=compare_sequences(source['sequences'],restored['sequences'],source['sequence_state'],
    lambda s,n:json.loads(sql('begin read only; '+sequence_state_sql(s,n)+' commit;')))
  verify(not sequence_failures,'sequence_state_exact',{'failures':sequence_failures})
+ if args.recuperar_inventario_privilegios:
+  stage='archived_privilege_inventory_recovery'
+  verify('privilege_detail' in source,'archived_privilege_inventory_present')
+  fn_kind_sql=DETAIL_SQL['all_function_acl'].replace(" extension from pg_proc"," extension,p.prokind::text prokind from pg_proc")
+  read=lambda q:json.loads(sql('begin read only; set local search_path=pg_catalog; '+wrapped(q)+' commit;'))
+  decode=lambda raw:json.loads(sql(function_acl_decode_query(raw)))
+  owner_plan_fn=plan_extension_function_owner_recovery(source['privilege_detail']['all_function_acl'],read(fn_kind_sql),operator)
+  if owner_plan_fn['sql']:sql('begin; set local search_path=pg_catalog;\n'+owner_plan_fn['sql']+'\ncommit;')
+  db_plan=plan_database_acl_recovery(source['privilege_detail']['database_acl'],read(DETAIL_SQL['database_acl']),decode)
+  sql(db_plan['sql'])
+  fn_diffs=compare_acl_sets(source['privilege_detail']['all_function_acl'],read(DETAIL_SQL['all_function_acl']),('schema','signature'),decode)
+  verify(not fn_diffs,'archived_function_owner_and_acl_exact',{'differences':fn_diffs})
+  db_diffs=compare_acl_sets(source['privilege_detail']['database_acl'],read(DETAIL_SQL['database_acl']),('owner',),decode)
+  verify(not db_diffs,'archived_database_acl_exact',{'differences':db_diffs})
+  report['archived_function_owner_changes_applied']=owner_plan_fn['change_count']
+  report['archived_database_acl_grants_applied']=db_plan['grant_count']
  stage='effective_privileges_verification'
  privilege_sql=(SCRIPTS/'sql'/'privilegios_efectivos_restauracion.sql').read_text()
  privilege_rows=json.loads(sql('begin read only; set local search_path=pg_catalog; '+privilege_sql+' commit;'))

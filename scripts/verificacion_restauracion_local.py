@@ -551,3 +551,91 @@ def data_fingerprint_sql(schema, table, extra_float_digits=None):
     if extra_float_digits not in (FINGERPRINT_EXTRA_FLOAT_DIGITS,):
         raise ValueError('UNSUPPORTED_FINGERPRINT_FLOAT_DIGITS')
     return f'set local extra_float_digits={extra_float_digits}; ' + fingerprint(schema, table)
+
+
+# ------------------------------------------- recuperación desde inventario archivado
+def _ident(s):
+    return '"' + s.replace('"', '""') + '"'
+
+
+def plan_extension_function_owner_recovery(source_functions, restored_functions, operator):
+    """Dueños archivados SOLO para miembros de extensión creados por el operador local.
+
+    source_functions: inventario de la instantánea (schema, signature, owner, acl, extension).
+    restored_functions: mismas columnas + prokind, leídas del destino aislado.
+    """
+    key = lambda r: (r['schema'], r['signature'])
+    src = {key(r): r for r in source_functions}
+    dst = {key(r): r for r in restored_functions}
+    if len(src) != len(source_functions) or len(dst) != len(restored_functions):
+        raise ValueError('DUPLICATE_FUNCTION_IN_INVENTORY')
+    if set(src) != set(dst):
+        raise ValueError('FUNCTION_INVENTORY_MISMATCH')
+    statements = []
+    for k in sorted(dst):
+        s, d = src[k], dst[k]
+        if s['extension'] != d['extension']:
+            raise ValueError('FUNCTION_EXTENSION_MEMBERSHIP_MISMATCH')
+        if d['owner'] == s['owner']:
+            continue
+        if d['owner'] != operator or d['extension'] is None or s['owner'] == operator:
+            raise ValueError('UNREVIEWED_FUNCTION_OWNER_DIFFERENCE')
+        verb = {'a': 'AGGREGATE', 'p': 'PROCEDURE'}.get(d['prokind'], 'FUNCTION')
+        statements.append(f"ALTER {verb} {d['signature']} OWNER TO {_ident(s['owner'])};")
+    return {'sql': '\n'.join(statements), 'change_count': len(statements)}
+
+
+def plan_database_acl_recovery(source_database, restored_database, decode_acl):
+    """Repone exactamente la ACL de base archivada; solo grantor = dueño."""
+    if len(source_database) != 1 or len(restored_database) != 1:
+        raise ValueError('DATABASE_INVENTORY_SHAPE')
+    s, d = source_database[0], restored_database[0]
+    if s['owner'] != d['owner']:
+        raise ValueError('DATABASE_OWNER_MISMATCH')
+    if s['acl'] is None:
+        raise ValueError('ARCHIVED_DATABASE_ACL_NULL_NOT_REVIEWED')
+    entries = decode_acl(s['acl'])
+    if any(e['grantor'] != s['owner'] for e in entries):
+        raise ValueError('ARCHIVED_DATABASE_GRANTOR_NOT_OWNER')
+    if len({(e['grantee'], e['privilege_type']) for e in entries}) != len(entries):
+        raise ValueError('ARCHIVED_DATABASE_ACL_DUPLICATE')
+    grantees = sorted({e['grantee'] for e in entries} | {'PUBLIC', s['owner']})
+    who = lambda g: 'PUBLIC' if g == 'PUBLIC' else _ident(g)
+    lines = ["do $acl$ begin"]
+    for g in grantees:
+        lines.append(f"execute format('REVOKE ALL ON DATABASE %I FROM {who(g).replace(chr(39), chr(39)*2)} CASCADE', current_database());")
+    for e in sorted(entries, key=lambda e: (e['grantee'], e['privilege_type'])):
+        opt = ' WITH GRANT OPTION' if e['is_grantable'] else ''
+        lines.append(f"execute format('GRANT {e['privilege_type']} ON DATABASE %I TO {who(e['grantee']).replace(chr(39), chr(39)*2)}{opt}', current_database());")
+    lines.append("end $acl$;")
+    return {'sql': '\n'.join(lines), 'grant_count': len(entries)}
+
+
+def compare_acl_sets(source_rows, restored_rows, key_fields, decode_acl):
+    """Igualdad exacta como conjunto (aclexplode); NULL solo equivale a NULL."""
+    key = lambda r: tuple(r[f] for f in key_fields)
+    src = {key(r): r for r in source_rows}
+    dst = {key(r): r for r in restored_rows}
+    diffs = []
+    if set(src) != set(dst):
+        diffs.append({'reason': 'INVENTORY_MISMATCH', 'missing': len(set(src) - set(dst)), 'extra': len(set(dst) - set(src))})
+    norm = lambda rows: sorted((r['grantee'], r['grantor'], r['privilege_type'], bool(r['is_grantable'])) for r in rows)
+    for k in sorted(set(src) & set(dst)):
+        a, b = src[k], dst[k]
+        if a['owner'] != b['owner']:
+            diffs.append({'object': list(k), 'reason': 'OWNER_DIFFERS'})
+            continue
+        if a['acl'] == b['acl']:
+            continue
+        if a['acl'] is None or b['acl'] is None:
+            diffs.append({'object': list(k), 'reason': 'NULL_VS_EXPLICIT'})
+            continue
+        if norm(decode_acl(a['acl'])) != norm(decode_acl(b['acl'])):
+            diffs.append({'object': list(k), 'reason': 'ACL_ENTRIES_DIFFER'})
+    return diffs
+
+
+def function_acl_decode_query_any(raw_acl):
+    """Expande cualquier aclitem[] explícito con aclexplode (funciones o base de datos)."""
+    from comparar_funciones_respaldo import function_acl_decode_query
+    return function_acl_decode_query(raw_acl)
