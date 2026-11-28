@@ -113,4 +113,19 @@ class GeofenceRpcClientTest {
         assertThrows(IllegalArgumentException::class.java) { GeofenceRpcClient(base, "sb_secret_test", true).post("reservar_promocion_geofencing", "{}", "jwt") }
         assertThrows(IllegalArgumentException::class.java) { GeofenceRpcClient(base, "sb_publishable_test", true).post("other", "{}", "jwt") }
     }
+    @Test fun officialCapsuleUsesOnlyThePinnedHttpsProject() {
+        val origin = "https://aimubazregckmjchnszf.supabase.co"
+        val client = GeofenceRpcClient(origin, "sb_publishable_test", release103 = true) { url ->
+            assertEquals("https", url.protocol)
+            assertEquals("aimubazregckmjchnszf.supabase.co", url.host)
+            Fake(url, 204, "")
+        }
+        assertEquals("", client.post("finalizar_reserva_geofencing", "{}", "jwt"))
+        for (other in listOf("http://aimubazregckmjchnszf.supabase.co", "https://dlajxviqhkdcqnmczhvr.supabase.co", base)) {
+            assertThrows(IllegalArgumentException::class.java) {
+                GeofenceRpcClient(other, "sb_publishable_test", release103 = true).post("finalizar_reserva_geofencing", "{}", "jwt")
+            }
+        }
+    }
+
 }

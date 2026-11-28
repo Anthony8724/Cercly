@@ -182,7 +182,8 @@ def main():
         proximidad = ROOT / 'supabase/migrations/20261126024942_proximidad_validacion_entrega.sql'
         play_licencia = ROOT / 'supabase/migrations/20261126122041_monetizacion_play_puerta_licencia.sql'
         play_usb = ROOT / 'supabase/migrations/20261128085703_billing_usb_qa_conciliacion_acotada.sql'
-        posteriores = forward + [ugc, estadisticas_admin] + comerciales + [play, panel, patrocinio, metricas, difusion, proximidad, play_licencia, play_usb]
+        actualizacion = ROOT / 'supabase/migrations/20261128145952_cercly_actualizacion_103.sql'
+        posteriores = forward + [ugc, estadisticas_admin] + comerciales + [play, panel, patrocinio, metricas, difusion, proximidad, play_licencia, play_usb, actualizacion]
         if any(not p.is_file() for p in pending + posteriores):
             raise RuntimeError('Falta una migración revisada del manifiesto')
         if any(p.name > pending_names[-1] and p not in posteriores for p in migrations):
@@ -451,6 +452,7 @@ select jsonb_build_object(
             if before_suites != sql('data-after-diffusion-tests', integrity_query):
                 raise RuntimeError('Difusión modificó datos preexistentes fuera de rollback')
             sql(proximidad.stem, proximidad.read_text())
+            sql(actualizacion.stem, actualizacion.read_text())
             path = ROOT / 'supabase/tests/proximidad_validacion_entrega_test.sql'
             sql(path.stem, path.read_text(), tap=True, user='supabase_admin')
             if before_suites != sql('data-after-proximidad-tests', integrity_query):

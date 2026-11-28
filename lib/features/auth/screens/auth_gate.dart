@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
+import '../../../config/actualizacion_103.dart';
 import '../../../config/billing_functional_options.dart';
 import '../../../shared/ui/cercly_ui.dart';
 import '../../../sky/sky_logo.dart';
@@ -245,7 +246,10 @@ class _AuthGateState extends State<AuthGate> {
       return const PanelAdministradorScreen();
     }
 
-    if (destino == DestinoCuenta.negocio && !BillingFunctionalOptions.enabled) {
+    final comercial =
+        !BillingFunctionalOptions.enabled ||
+        Actualizacion103Scope.comercialHabilitado(context);
+    if (destino == DestinoCuenta.negocio && comercial) {
       return PanelPropietarioScreen.autenticado(usuarioId: usuarioId!);
     }
 
@@ -279,7 +283,7 @@ class _AuthGateState extends State<AuthGate> {
 
     return NavegacionPrincipalScreen(
       terceraOpcionBuilder: terceraOpcionBuilder,
-      patrocinioRemoto: !BillingFunctionalOptions.enabled,
+      patrocinioRemoto: comercial,
       terceraOpcionLabel: etiqueta,
       terceraOpcionIcon: icono,
       terceraOpcionSelectedIcon: iconoSeleccionado,
@@ -742,7 +746,11 @@ class _PantallaSegunRolState extends State<_PantallaSegunRol>
           select: _seleccionarModo,
           refresh: () async => setState(_cargarCapacidades),
           child: KeyedSubtree(
-            key: ValueKey(estado.mode),
+            key: ValueKey((
+              estado.mode,
+              estado.mode == AccountMode.propietario &&
+                  Actualizacion103Scope.comercialHabilitado(context),
+            )),
             child: estado.mode == AccountMode.usuario
                 ? pantalla
                 : _NavegadorModo(child: pantalla),

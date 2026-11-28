@@ -25,7 +25,7 @@ class ErrorSincronizacionAlertasProximidad implements Exception {
 class PreferenciasAlertasProximidadLocal
     implements PreferenciasAlertasProximidadRepository {
   PreferenciasAlertasProximidadLocal({String? Function()? usuarioId})
-    : _sincronizar = usuarioId == null && !BillingFunctionalOptions.enabled,
+    : _sincronizar = usuarioId == null,
       _usuarioId = usuarioId ?? _usuarioActual;
 
   static const _claveConfiguracion = 'cercly.alertas_proximidad.config.v2';
@@ -129,7 +129,10 @@ class PreferenciasAlertasProximidadLocal
 
     final preferencias = await SharedPreferences.getInstance();
     final usuario = _usuarioId();
-    final sincronizar = _sincronizar && usuario != null;
+    final sincronizar =
+        _sincronizar &&
+        BillingFunctionalOptions.radarValidado &&
+        usuario != null;
     if (configuracion.activadas && sincronizar) {
       try {
         await ProximidadValidadaService().configurarRadar(configuracion);
@@ -194,7 +197,11 @@ class PreferenciasAlertasProximidadLocal
 
   Future<void> sincronizarBajaPendiente() async {
     final usuario = _usuarioId();
-    if (!_sincronizar || usuario == null) return;
+    if (!_sincronizar ||
+        !BillingFunctionalOptions.radarValidado ||
+        usuario == null) {
+      return;
+    }
     final preferencias = await SharedPreferences.getInstance();
     final clave = '$_bajaPendiente.$usuario';
     if (preferencias.getBool(clave) != true) return;

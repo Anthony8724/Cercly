@@ -50,6 +50,16 @@ select ok(not has_function_privilege('anon','public.proximidad_autorizar_present
   and not has_table_privilege('authenticated','public.promotion_push_reservations','UPDATE'),
   'privilegios mínimos para presentar y modificar la reserva');
 
+select is(public.cercly_actualizacion_103(),'{"comercial":false,"radar":false,"geofencing":false,"fcm":false}'::jsonb,
+  'instalar los contratos mantiene cerrados los módulos');
+select ok(has_function_privilege('anon','public.cercly_actualizacion_103()','EXECUTE')
+  and not has_table_privilege('authenticated','cercly_comercial_privado.actualizacion_103','UPDATE')
+  and not has_function_privilege('anon','public.proximidad_abrir_aviso_fcm(uuid,uuid,uuid)','EXECUTE'),
+  'consulta pública de disponibilidad y estado privado');
+update cercly_comercial_privado.actualizacion_103 set comercial=true;
+select is(public.cercly_actualizacion_103()->>'comercial','true','comercio se anuncia solo tras habilitarlo');
+select is(public.cercly_actualizacion_103()->>'fcm','false','comercio no activa FCM');
+
 select pg_temp.b8sesion(3);
 select public.proximidad_configurar_radar(true,1500,3,null,null);
 select is(pg_temp.b8radar(201,301),null,'Radar arranca apagado en servidor');
@@ -153,6 +163,25 @@ select is((select count(*)::int from public.reservar_promocion_push_reciente(
 select public.ugc_bloquear_responsable('establecimiento',pg_temp.b8id(101));
 select is(public.entrega_fcm_autorizada(current_setting('b8.fcm')::uuid,pg_temp.b8id(10)),false,
   'FCM revalida bloqueo y contenido en preenvío');
+
+select pg_temp.b8sesion(12);
+select public.configurar_mis_alertas_push_promociones(true,true,3::smallint,null,null,1500::smallint);
+select public.registrar_mi_instalacion_fcm(pg_temp.b8id(1003),'qa_fid_release_103_tres','android');
+select set_config('b103.aviso',(select reservation_id::text from public.reservar_promocion_push_reciente(
+  pg_temp.b8id(12),pg_temp.b8id(1003),pg_temp.b8id(1033),0,0,20,clock_timestamp(),0::smallint,pg_temp.b8id(12))),true);
+create function pg_temp.b103abrir(ev int) returns boolean language sql as $$
+  select public.proximidad_abrir_aviso_fcm(pg_temp.b8id(ev),r.promotion_id,r.establishment_id)
+  from public.promotion_push_reservations r where r.id=current_setting('b103.aviso')::uuid;
+$$;
+select is(pg_temp.b103abrir(1033),false,'una reserva sin autorizar no se puede abrir');
+select is(public.entrega_fcm_autorizada(current_setting('b103.aviso')::uuid,pg_temp.b8id(12)),true,'preenvío validado');
+select is(pg_temp.b103abrir(1033),true,'aviso correcto abre en su sesión');
+select is(pg_temp.b103abrir(1099),false,'otro identificador no abre');
+select pg_temp.b8sesion(13);
+select is(pg_temp.b103abrir(1033),false,'otra cuenta no abre el aviso');
+select pg_temp.b8sesion(12);
+select public.configurar_mis_alertas_push_promociones(false,false,3::smallint,null,null,1500::smallint);
+select is(pg_temp.b103abrir(1033),false,'revocar consentimiento invalida aviso');
 
 select pg_temp.b8sesion(11);
 select public.proximidad_configurar_radar(true,1500,3,null,null);

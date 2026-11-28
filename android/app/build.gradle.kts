@@ -27,7 +27,10 @@ val hasBillingQa = isLocalBillingQa || isBillingLicenseQa || isBillingUsbQa
 val recognitionDefine = "CERCLY_ANDROID_BILLING_RECOGNITION"
 val isBillingRecognition = firebaseBuildDefines.any { it.substringBefore("=") == recognitionDefine }
 val functionalDefine = "CERCLY_ANDROID_BILLING_FUNCTIONAL"
-val isBillingFunctional = firebaseBuildDefines.any { it.substringBefore("=") == functionalDefine }
+val releaseDefine = "CERCLY_ANDROID_RELEASE_103"
+val isIntegrated = firebaseBuildDefines.any { it.substringBefore("=") == releaseDefine }
+val willIncludeGeofencing = isIntegrated && "CERCLY_103_GEOFENCING=true" in firebaseBuildDefines
+val isBillingFunctional = isIntegrated || firebaseBuildDefines.any { it.substringBefore("=") == functionalDefine }
 if (isBillingRecognition || isBillingFunctional) {
     val toolDefines = mapOf(
         "FLUTTER_VERSION" to Regex("[0-9]+\\.[0-9]+\\.[0-9]+(?:[-+.][0-9A-Za-z.-]{1,20})?"),
@@ -40,7 +43,7 @@ if (isBillingRecognition || isBillingFunctional) {
     val defines = firebaseBuildDefines.associate { it.substringBefore("=") to it.substringAfter("=", "") }
     val perfil = if (isBillingFunctional) "Billing funcional" else "Reconocimiento Billing"
     val permitidos = if (isBillingFunctional) toolDefines + mapOf(
-        functionalDefine to Regex("true"),
+        (if (isIntegrated) releaseDefine else functionalDefine) to Regex("true"),
         "SUPABASE_URL" to Regex.escape("https://aimubazregckmjchnszf.supabase.co").toRegex(),
         "SUPABASE_PUBLISHABLE_KEY" to Regex("sb_publishable_[A-Za-z0-9_-]+"),
         "AUTH_GOOGLE_ENABLED" to Regex("true|false"),
@@ -49,9 +52,10 @@ if (isBillingRecognition || isBillingFunctional) {
         "AUTH_PHONE_ENABLED" to Regex("true|false"),
         "FLUTTER_BUILD_NAME" to Regex.escape("1.0.3").toRegex(),
         "FLUTTER_BUILD_NUMBER" to Regex("30"),
-    ) else toolDefines + (recognitionDefine to Regex("true"))
+    ) + (if (isIntegrated) mapOf("CERCLY_103_GEOFENCING" to Regex("true|false")) else emptyMap())
+    else toolDefines + (recognitionDefine to Regex("true"))
     val requeridos = if (isBillingFunctional) {
-        setOf(functionalDefine, "SUPABASE_URL", "SUPABASE_PUBLISHABLE_KEY")
+        setOf(if (isIntegrated) releaseDefine else functionalDefine, "SUPABASE_URL", "SUPABASE_PUBLISHABLE_KEY")
     } else setOf(recognitionDefine)
     if (encodedDartDefines.size != defines.size || !defines.keys.containsAll(requeridos) ||
         defines.any { (key, value) -> permitidos[key]?.matches(value) != true }) {
@@ -77,7 +81,7 @@ if (isLocalProximityQa && !isLocalAndroidQa) {
 
 // Firebase is configured only for registered Production/Staging application IDs.
 // UI Evaluation and Demo deliberately remain Firebase-free.
-if (!firebaseUiEvaluation && !firebaseDemoRelease && !isLocalAndroidQa && !isBillingLicenseQa && !isBillingUsbQa && !isBillingRecognition && !isBillingFunctional) {
+if (!firebaseUiEvaluation && !firebaseDemoRelease && !isLocalAndroidQa && !isBillingLicenseQa && !isBillingUsbQa && !isBillingRecognition && (!isBillingFunctional || isIntegrated)) {
     apply(plugin = "com.google.gms.google-services")
 }
 
@@ -154,7 +158,11 @@ android {
     }
 
     if (isBillingFunctional) {
-        sourceSets.getByName("release").manifest.srcFile("src/billingLicenseQa/AndroidManifest.xml")
+        sourceSets.getByName("release").manifest.srcFile(when {
+            willIncludeGeofencing -> "src/release103/AndroidManifest-geofencing.xml"
+            isIntegrated -> "src/release103/AndroidManifest.xml"
+            else -> "src/billingLicenseQa/AndroidManifest.xml"
+        })
     }
     if (isBillingLicenseRelease && !isBillingLicenseQa) {
         throw GradleException("La variante release de licencia requiere el perfil Billing de licencia.")
@@ -249,15 +257,16 @@ android {
     }
     if (!isCerclyStaging && !isBillingRecognition) {
         sourceSets.getByName("main").kotlin.srcDir(
-            if (hasBillingQa) "src/localBillingQa/kotlin" else "src/noBilling/kotlin",
+            if (hasBillingQa || isIntegrated) "src/localBillingQa/kotlin" else "src/noBilling/kotlin",
         )
     }
     defaultConfig {
         buildConfigField("boolean", "PROXIMITY_LOCAL_QA", isLocalProximityQa.toString())
+        buildConfigField("boolean", "PROXIMITY_RELEASE_103", willIncludeGeofencing.toString())
         buildConfigField("boolean", "BILLING_LICENSE_QA", isBillingLicenseQa.toString())
         buildConfigField("boolean", "BILLING_USB_QA", isBillingUsbQa.toString())
-        buildConfigField("String", "PROXIMITY_URL", if (isLocalProximityQa) configuredSupabaseUrl!!.asBuildConfigString() else "\"\"")
-        buildConfigField("String", "PROXIMITY_KEY", if (isLocalProximityQa) configuredPublishableKey!!.asBuildConfigString() else "\"\"")
+        buildConfigField("String", "PROXIMITY_URL", if (isLocalProximityQa || willIncludeGeofencing) configuredSupabaseUrl!!.asBuildConfigString() else "\"\"")
+        buildConfigField("String", "PROXIMITY_KEY", if (isLocalProximityQa || willIncludeGeofencing) configuredPublishableKey!!.asBuildConfigString() else "\"\"")
     }
 
     if (isCerclyStaging) {

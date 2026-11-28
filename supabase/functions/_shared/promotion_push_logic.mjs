@@ -37,26 +37,25 @@ export function isFcmReservation(value) {
   );
 }
 
-export function buildFcmMessage(reservation, now = Date.now()) {
+export function buildFcmMessage(reservation, now = Date.now(), paquete = 'com.cercly.cercly') {
   if (!isFcmReservation(reservation)) return null;
   const expiresAt = String(Math.floor(now / 1000) + 120);
   return {
     fid: reservation.fcm_installation_id,
     notification: {
-      title: 'Promoción cerca de ti',
-      body: `${reservation.promotion_title} en ${reservation.establishment_name}`,
+      title: 'Cercly · Radar',
+      body: 'Abre Cercly para consultar tu alerta de proximidad.',
     },
     data: {
       type: 'promotion',
       event_id: reservation.event_id,
       promotion_id: reservation.promotion_id,
       establishment_id: reservation.establishment_id,
-      title: reservation.promotion_title,
-      body: reservation.establishment_name,
     },
     android: {
       priority: 'HIGH',
       ttl: '120s',
+      restricted_package_name: paquete,
       notification: {
         channel_id: 'promociones_cercanas',
         tag: reservation.event_id,
@@ -70,4 +69,17 @@ export function buildFcmMessage(reservation, now = Date.now()) {
       payload: { aps: { sound: 'default' } },
     },
   };
+}
+
+// El piloto y el envío público exigen una coincidencia exacta de proyecto.
+export function accesoEmisorOrganico(url, modo, piloto) {
+  const produccion = url === 'https://aimubazregckmjchnszf.supabase.co';
+  const staging = url === 'https://dlajxviqhkdcqnmczhvr.supabase.co';
+  if (modo === 'piloto' && (produccion || staging) && UUID.test(piloto ?? '')) {
+    return { paquete: staging ? 'com.cercly.cercly.staging' : 'com.cercly.cercly', piloto };
+  }
+  if (modo === 'organico' && produccion && !piloto) {
+    return { paquete: 'com.cercly.cercly', piloto: null };
+  }
+  return null;
 }

@@ -9,10 +9,12 @@ internal class GeofenceRpcClient(
     private val baseUrl: String,
     private val publicKey: String,
     private val localQa: Boolean = false,
+    private val release103: Boolean = false,
     private val connect: (URL) -> HttpURLConnection = { it.openConnection() as HttpURLConnection },
 ) {
     fun post(name: String, body: String, accessToken: String): String {
-        require(localQa && baseUrl == "http://127.0.0.1:54321")
+        require((localQa && !release103 && baseUrl == "http://127.0.0.1:54321") ||
+            (release103 && !localQa && baseUrl == "https://aimubazregckmjchnszf.supabase.co"))
         require(publicKey.startsWith("sb_publishable_"))
         require(name in setOf("reservar_promocion_geofencing", "proximidad_autorizar_presentacion",
             "finalizar_reserva_geofencing"))

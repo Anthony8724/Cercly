@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { buildFcmMessage, isFcmReservation, parsePushLocationRequest } from './promotion_push_logic.mjs';
+import { accesoEmisorOrganico, buildFcmMessage, isFcmReservation, parsePushLocationRequest } from './promotion_push_logic.mjs';
 
 const now = Date.parse('2026-11-11T12:00:00Z');
 const freshLocation = (overrides = {}) => ({
@@ -54,6 +54,22 @@ test('builds an FID-targeted message with short expiry and bounded IDs', () => {
   assert.equal(message.fid, reservation.fcm_installation_id);
   assert.equal('token' in message, false);
   assert.equal(message.android.ttl, '120s');
+  assert.equal(message.android.restricted_package_name, 'com.cercly.cercly');
+  assert.equal(JSON.stringify(message).includes(reservation.promotion_title), false);
+  assert.equal(JSON.stringify(message).includes(reservation.establishment_name), false);
   assert.equal(message.apns.headers['apns-expiration'], String(now / 1000 + 120));
   assert.equal(isFcmReservation({ reservation_id: 'not-an-id' }), false);
+});
+
+test('FCM orgánico abre solo en el entorno exacto y el piloto exige una cuenta', () => {
+  const staging = 'https://dlajxviqhkdcqnmczhvr.supabase.co';
+  const produccion = 'https://aimubazregckmjchnszf.supabase.co';
+  const uid = 'eeeeeee5-eeee-4eee-8eee-eeeeeeeeeeee';
+  assert.equal(accesoEmisorOrganico(staging, 'organico'), null);
+  assert.equal(accesoEmisorOrganico(produccion, 'apagado', uid), null);
+  assert.equal(accesoEmisorOrganico(produccion, 'piloto', '*'), null);
+  assert.equal(accesoEmisorOrganico('https://otro.test', 'piloto', uid), null);
+  assert.equal(accesoEmisorOrganico(produccion, 'organico', uid), null);
+  assert.deepEqual(accesoEmisorOrganico(staging, 'piloto', uid), { paquete: 'com.cercly.cercly.staging', piloto: uid });
+  assert.deepEqual(accesoEmisorOrganico(produccion, 'organico'), { paquete: 'com.cercly.cercly', piloto: null });
 });

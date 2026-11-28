@@ -1,3 +1,5 @@
+import '../../../config/actualizacion_103.dart';
+
 import 'package:flutter/material.dart';
 
 import '../../explorar/models/ubicacion_usuario.dart';
@@ -538,7 +540,9 @@ class _AlertasProximidadSectionState extends State<AlertasProximidadSection>
               ),
               const _EstadoAlertaRow(
                 etiqueta: 'Segundo plano',
-                valor: 'no disponible en esta versión',
+                valor: Actualizacion103.geofencingIncluido
+                    ? 'configuración separada en esta pantalla'
+                    : 'no disponible en esta versión',
               ),
               _EstadoAlertaRow(
                 etiqueta: 'Última comprobación',
@@ -563,7 +567,16 @@ class _AlertasProximidadSectionState extends State<AlertasProximidadSection>
                   color: sky.interactive,
                 ),
               ),
-              if (FcmPushService.shared.available)
+              if ((!Actualizacion103.habilitada ||
+                      context
+                              .dependOnInheritedWidgetOfExactType<
+                                Actualizacion103Scope
+                              >()
+                              ?.notifier
+                              ?.value
+                              .fcm ==
+                          true) &&
+                  FcmPushService.shared.available)
                 PushPromotionsSection(
                   preferences: _preferencias,
                   initialEnabled: _configuracion.pushPromocionesActivadas,

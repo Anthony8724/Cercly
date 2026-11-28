@@ -1,3 +1,5 @@
+import '../../../config/actualizacion_103.dart';
+
 import 'dart:convert';
 import 'dart:math' as math;
 
@@ -13,7 +15,7 @@ import 'geofence_authorization_gate.dart';
 import 'session_notification_barrier.dart';
 import 'preferencias_alertas_proximidad.dart';
 
-/// Compile-time private candidate. No QA methods or fixed establishment IDs.
+/// Geofencing de promociones orgánicas con consentimiento independiente.
 class ProductionGeofencingService {
   ProductionGeofencingService({
     MethodChannel? channel,
@@ -26,11 +28,11 @@ class ProductionGeofencingService {
        _staging = staging ?? stagingBuild,
        _currentUserId = currentUserId ?? _authenticatedUserId;
   static const stagingBuild = bool.fromEnvironment('CERCLY_STAGING');
-  // Production remains disabled until a separate native/device validation.
   static const enabledBuild =
+      Actualizacion103.geofencingIncluido ||
       bool.fromEnvironment('CERCLY_ANDROID_LOCAL_QA') &&
-      bool.fromEnvironment('CERCLY_ANDROID_PROXIMITY_QA') &&
-      !stagingBuild;
+          bool.fromEnvironment('CERCLY_ANDROID_PROXIMITY_QA') &&
+          !stagingBuild;
   static const channelName = stagingBuild
       ? 'cercly/staging_promotional_geofencing'
       : 'cercly/production_proximity';
@@ -90,7 +92,11 @@ class ProductionGeofencingService {
     }
     final client = Supabase.instance.client;
     final session = client.auth.currentSession;
-    if (session == null) return false;
+    if (session == null ||
+        (Actualizacion103.geofencingIncluido &&
+            !Actualizacion103.actual.value.geofencing)) {
+      return false;
+    }
     try {
       await client.rpc(
         'configurar_mis_alertas_geofencing',
@@ -292,7 +298,11 @@ class ProductionGeofencingService {
 
   /// One location fix while visible. Saved geometry belongs to public businesses.
   Future<String> synchronize({bool automatic = false}) async {
-    if (!_enabled) return 'unavailable';
+    if (!_enabled ||
+        (Actualizacion103.geofencingIncluido &&
+            !Actualizacion103.actual.value.geofencing)) {
+      return 'unavailable';
+    }
     if (_syncing) return 'sync_busy';
     _syncing = true;
     try {

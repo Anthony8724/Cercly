@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 
+import '../../config/actualizacion_103.dart';
 import '../../config/billing_functional_options.dart';
 import '../difusion/difusion_panel.dart';
 import '../difusion/difusion_service.dart';
@@ -89,7 +90,9 @@ class _UgcScreenState extends State<UgcScreen> {
                   },
             child: const Text('Leer normas de publicación'),
           ),
-        if (widget.administracion && !BillingFunctionalOptions.enabled)
+        if (widget.administracion &&
+            (!BillingFunctionalOptions.enabled ||
+                Actualizacion103Scope.comercialHabilitado(context)))
           const PatrociniosAdmin(),
         if (widget.administracion && difusionPatrocinadaVisible)
           const DifusionModeracion(),

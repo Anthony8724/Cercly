@@ -48,7 +48,7 @@ object ProductionGeofencing {
         prefs(c).edit().putString("result", value).putLong("checkedAt", now()).apply()
     }
     private fun allowed(c: Context): Boolean {
-        if (!BuildConfig.PROXIMITY_LOCAL_QA) return false
+        if (!(BuildConfig.PROXIMITY_LOCAL_QA || BuildConfig.PROXIMITY_RELEASE_103)) return false
         val session = GeofenceSessionStore.load(c) ?: return false
         val gate = foreground(c).getString("flutter.cercly.geofence.authorized_session.v1", null)
         if (!ProximityPolicy.authorizedSession(gate, prefs(c).getString("userId", null), session.sessionId) ||
@@ -83,7 +83,7 @@ object ProductionGeofencing {
         )
     }
     @Synchronized fun consent(c: Context, enabled: Boolean): Boolean {
-        if (enabled && !BuildConfig.PROXIMITY_LOCAL_QA) return false
+        if (enabled && !(BuildConfig.PROXIMITY_LOCAL_QA || BuildConfig.PROXIMITY_RELEASE_103)) return false
         val saved = prefs(c).edit().putBoolean("consent", enabled).commit()
         if (!enabled || !saved) {
             val cleared = GeofenceSessionStore.clear(c)
@@ -140,7 +140,7 @@ object ProductionGeofencing {
     }
 
     @Synchronized fun setAccessToken(c: Context, userId: String, token: String): Boolean {
-        if (!BuildConfig.PROXIMITY_LOCAL_QA || !prefs(c).getBoolean("consent", false)) return false
+        if (!(BuildConfig.PROXIMITY_LOCAL_QA || BuildConfig.PROXIMITY_RELEASE_103) || !prefs(c).getBoolean("consent", false)) return false
         if (prefs(c).getString("userId", null) != userId) return false
         generation++
         return GeofenceSessionStore.save(c, userId, token)
@@ -390,7 +390,8 @@ object ProductionGeofencing {
     }
 
     private fun rpc(name: String, payload: JSONObject, token: String): String =
-        GeofenceRpcClient(BuildConfig.PROXIMITY_URL, BuildConfig.PROXIMITY_KEY, BuildConfig.PROXIMITY_LOCAL_QA)
+        GeofenceRpcClient(BuildConfig.PROXIMITY_URL, BuildConfig.PROXIMITY_KEY,
+            localQa = BuildConfig.PROXIMITY_LOCAL_QA, release103 = BuildConfig.PROXIMITY_RELEASE_103)
             .post(name, payload.toString(), token)
 
 }

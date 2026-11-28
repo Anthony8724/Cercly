@@ -8,6 +8,7 @@ import '../../establecimientos/models/establecimiento_publico_model.dart';
 import '../../establecimientos/services/establecimiento_publico_service.dart';
 import '../../explorar/screens/detalle_establecimiento_screen.dart';
 import '../services/preferencias_alertas_proximidad.dart';
+import '../../../config/actualizacion_103.dart';
 import '../../../config/billing_functional_options.dart';
 import '../../promociones/services/promocion_publica_service.dart';
 import '../services/proximidad_validada_service.dart';
@@ -44,6 +45,7 @@ class _MonitorProximidadAppState extends State<MonitorProximidadApp>
       widget.pushService ?? FcmPushService.shared;
   StreamSubscription<AuthState>? _authSubscription;
   final _abriendo = <String>{};
+  bool _observandoFcm = false;
   final _proximidad = ProximidadValidadaService();
   static const _geofenceChannel = MethodChannel(
     ProductionGeofencingService.channelName,
@@ -69,15 +71,10 @@ class _MonitorProximidadAppState extends State<MonitorProximidadApp>
         unawaited(_synchronizeGeofenceAccount(state.session));
       }
     });
-    if (!BillingFunctionalOptions.enabled) {
-      try {
-        _pushService.observeAuthentication(
-          openPromotion: _abrirPromocionPush,
-          showForegroundMessage: _mostrarPushEnPrimerPlano,
-        );
-      } catch (_) {
-        // El servicio permanece inactivo hasta verificar sesión y consentimiento.
-      }
+    if (Actualizacion103.habilitada) {
+      Actualizacion103.actual.addListener(_disponibilidadActualizada);
+    } else if (!BillingFunctionalOptions.enabled) {
+      _observarFcm();
     }
     unawaited(_start());
     if (ProductionGeofencingService.enabledBuild) {
@@ -85,6 +82,23 @@ class _MonitorProximidadAppState extends State<MonitorProximidadApp>
       WidgetsBinding.instance.addPostFrameCallback((_) {
         unawaited(_consumeNativeNotification());
       });
+    }
+  }
+
+  void _observarFcm() {
+    _pushService.observeAuthentication(
+      openPromotion: _abrirPromocionPush,
+      showForegroundMessage: _mostrarPushEnPrimerPlano,
+    );
+    _observandoFcm = true;
+  }
+
+  void _disponibilidadActualizada() {
+    if (!Actualizacion103.actual.value.consultado) return;
+    if (_observandoFcm) {
+      unawaited(_reanudarFcm());
+    } else {
+      _observarFcm();
     }
   }
 
@@ -169,6 +183,7 @@ class _MonitorProximidadAppState extends State<MonitorProximidadApp>
 
   Future<void> _abrirEstablecimiento(
     String id, {
+    String? promocion,
     bool Function()? vigente,
   }) async {
     try {
@@ -189,8 +204,10 @@ class _MonitorProximidadAppState extends State<MonitorProximidadApp>
       }
       await Navigator.of(context, rootNavigator: true).push<void>(
         MaterialPageRoute<void>(
-          builder: (_) =>
-              DetalleEstablecimientoScreen(establecimiento: establecimiento),
+          builder: (_) => DetalleEstablecimientoScreen(
+            establecimiento: establecimiento,
+            promocionInicialId: promocion,
+          ),
         ),
       );
     } catch (_) {
@@ -209,7 +226,7 @@ class _MonitorProximidadAppState extends State<MonitorProximidadApp>
     final sesion = SessionNotificationBarrier.sessionId(
       Supabase.instance.client.auth.currentSession,
     );
-    if (sesion != null) {
+    if (sesion != null && await _avisoFcmVigente(aviso)) {
       await _abrirPromocionVerificada(
         aviso.promotionId,
         aviso.establishmentId,
@@ -230,7 +247,9 @@ class _MonitorProximidadAppState extends State<MonitorProximidadApp>
     final clave = '$sesion|$promocion';
     if (!vigente() || !_abriendo.add(clave)) return;
     try {
-      final autorizada = BillingFunctionalOptions.enabled
+      final autorizada =
+          !BillingFunctionalOptions.radarValidado &&
+              !Actualizacion103.actual.value.geofencing
           ? await _promocionAlphaVigente(promocion, negocio)
           : await _proximidad.puedeAbrir(promocion, negocio);
       if (!autorizada) {
@@ -244,7 +263,11 @@ class _MonitorProximidadAppState extends State<MonitorProximidadApp>
         return;
       }
       if (mounted && vigente()) {
-        await _abrirEstablecimiento(negocio, vigente: vigente);
+        await _abrirEstablecimiento(
+          negocio,
+          promocion: promocion,
+          vigente: vigente,
+        );
       }
     } catch (_) {
       if (mounted && vigente()) {
@@ -265,22 +288,46 @@ class _MonitorProximidadAppState extends State<MonitorProximidadApp>
         oferta.estaVigenteEn(DateTime.now());
   }
 
+  Future<bool> _avisoFcmVigente(FcmPromotionMessage aviso) async {
+    if (!Actualizacion103.habilitada) return true;
+    try {
+      return await Supabase.instance.client
+          .rpc<bool>(
+            'proximidad_abrir_aviso_fcm',
+            params: {
+              'p_evento': aviso.eventId,
+              'p_promocion': aviso.promotionId,
+              'p_establecimiento': aviso.establishmentId,
+            },
+          )
+          .timeout(const Duration(seconds: 6));
+    } catch (_) {
+      return false;
+    }
+  }
+
   void _mostrarPushEnPrimerPlano(FcmPromotionMessage mensaje) {
     unawaited(_validarPushEnPrimerPlano(mensaje));
   }
 
   Future<void> _validarPushEnPrimerPlano(FcmPromotionMessage mensaje) async {
     try {
-      if (!await _proximidad.puedeAbrir(
-            mensaje.promotionId,
-            mensaje.establishmentId,
-          ) ||
-          !mounted) {
+      final vigente = Actualizacion103.habilitada
+          ? await _avisoFcmVigente(mensaje)
+          : await _proximidad.puedeAbrir(
+              mensaje.promotionId,
+              mensaje.establishmentId,
+            );
+      if (!vigente || !mounted) {
         return;
       }
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('Tienes una promoción cercana disponible.'),
+        SnackBar(
+          content: const Text('Tienes una promoción cercana disponible.'),
+          action: SnackBarAction(
+            label: 'Ver promoción',
+            onPressed: () => unawaited(_abrirPromocionPush(mensaje)),
+          ),
         ),
       );
     } catch (_) {
@@ -299,15 +346,21 @@ class _MonitorProximidadAppState extends State<MonitorProximidadApp>
     }
   }
 
-  Future<void> _reanudarServicios() async {
-    unawaited(PreferenciasAlertasProximidadLocal().sincronizarBajaPendiente());
+  Future<void> _reanudarFcm() async {
     try {
-      if (!BillingFunctionalOptions.enabled) {
+      if (!BillingFunctionalOptions.enabled ||
+          (Actualizacion103.habilitada &&
+              Actualizacion103.actual.value.consultado)) {
         await _pushService.reconcileAfterResume();
       }
     } catch (_) {
       // Push registration must not keep the foreground Radar paused.
     }
+  }
+
+  Future<void> _reanudarServicios() async {
+    unawaited(PreferenciasAlertasProximidadLocal().sincronizarBajaPendiente());
+    unawaited(_reanudarFcm());
     if (!mounted) return;
     await _controller.reanudar();
     if (ProductionGeofencingService.enabledBuild) {
@@ -318,6 +371,9 @@ class _MonitorProximidadAppState extends State<MonitorProximidadApp>
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    if (Actualizacion103.habilitada) {
+      Actualizacion103.actual.removeListener(_disponibilidadActualizada);
+    }
     unawaited(_authSubscription?.cancel());
     _controller.dispose();
     super.dispose();

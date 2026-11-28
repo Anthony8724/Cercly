@@ -7,6 +7,7 @@ import 'package:flutter/material.dart';
 import 'package:http/http.dart' as http;
 import 'package:supabase_flutter/supabase_flutter.dart';
 
+import 'config/actualizacion_103.dart';
 import 'config/alpha_supabase_client.dart';
 import 'config/billing_functional_options.dart';
 import 'config/billing_license_options.dart';
@@ -95,7 +96,10 @@ Future<void> main() async {
     url: SupabaseOptions.url,
     publishableKey: SupabaseOptions.publishableKey,
     httpClient: BillingFunctionalOptions.enabled
-        ? AlphaSupabaseClient()
+        ? AlphaSupabaseClient(
+            null,
+            Actualizacion103.habilitada ? Actualizacion103.actual : null,
+          )
         : clienteUsb,
     authOptions: !kIsWeb && defaultTargetPlatform == TargetPlatform.android
         ? FlutterAuthClientOptions(
@@ -138,17 +142,32 @@ class CerclyApp extends StatefulWidget {
   State<CerclyApp> createState() => _CerclyAppState();
 }
 
-class _CerclyAppState extends State<CerclyApp> {
+class _CerclyAppState extends State<CerclyApp> with WidgetsBindingObserver {
   late final SkyController _sky = widget.skyController ?? SkyController();
 
   @override
   void initState() {
     super.initState();
     unawaited(_sky.start());
+    if (Actualizacion103.habilitada) {
+      WidgetsBinding.instance.addObserver(this);
+      _actualizarDisponibilidad();
+    }
+  }
+
+  void _actualizarDisponibilidad() =>
+      unawaited(Actualizacion103.actual.actualizar(Supabase.instance.client));
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) _actualizarDisponibilidad();
   }
 
   @override
   void dispose() {
+    if (Actualizacion103.habilitada) {
+      WidgetsBinding.instance.removeObserver(this);
+    }
     if (widget.skyController == null) _sky.dispose();
     super.dispose();
   }
@@ -162,8 +181,17 @@ class _CerclyAppState extends State<CerclyApp> {
         child: MaterialApp(
           debugShowCheckedModeBanner: false,
           title: 'Cercly',
-          builder: (context, child) =>
-              EnvironmentBanner(child: child ?? const SizedBox.shrink()),
+          builder: (context, child) {
+            final app = EnvironmentBanner(
+              child: child ?? const SizedBox.shrink(),
+            );
+            return Actualizacion103.habilitada
+                ? Actualizacion103Scope(
+                    notifier: Actualizacion103.actual,
+                    child: app,
+                  )
+                : app;
+          },
           theme: skyTheme(_sky.palette),
           themeAnimationDuration: Duration.zero,
           home: const AuthRecoveryHost(

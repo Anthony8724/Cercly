@@ -143,6 +143,7 @@ def verificar_manifiesto(xml, perfil):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("evidencia", type=Path, help="directorio nuevo para manifiestos y logs")
+    parser.add_argument("--integracion-103", action="store_true", help="release oficial y permisos")
     parser.add_argument("--solo-funcional", action="store_true", help="pruebas del candidato 1.0.3")
     args = parser.parse_args()
     evidencia = args.evidencia.resolve()
@@ -181,6 +182,39 @@ def main():
         version = opciones.pop("version", 30)
         target = opciones.pop("target", "lib/main.dart")
         caso(nombre, parametros, tareas, version=version, version_name="1.0.3", target=target, **opciones)
+
+    if args.integracion_103:
+        integrado = {k: v for k, v in FUNCIONAL.items() if k != "CERCLY_ANDROID_BILLING_FUNCTIONAL"}
+        integrado.update(CERCLY_ANDROID_RELEASE_103="true", CERCLY_103_GEOFENCING="true")
+        funcional("integracion-103", integrado, tareas=(":app:pruebasBillingFuncional",), tipo="release")
+        manifiesto = ET.parse(evidencia / "integracion-103.xml").getroot()
+        app = manifiesto.find("application")
+        permisos = {p.get(ANDROID + "name") for p in manifiesto.findall("uses-permission")}
+        assert "android.permission.ACCESS_BACKGROUND_LOCATION" in permisos
+        assert not app.findall("service[@" + ANDROID + "foregroundServiceType='location']")
+        assert app.get(ANDROID + "usesCleartextTraffic") == "false"
+        assert manifiesto.get(ANDROID + "versionCode") == "30" and manifiesto.get(ANDROID + "versionName") == "1.0.3"
+        assert any(r.get(ANDROID + "enabled") == "true" and r.get(ANDROID + "exported") == "false"
+                   for r in app.findall("receiver") if r.get(ANDROID + "name", "").endswith("ProductionGeofenceReceiver"))
+        assert any(p.get(ANDROID + "name", "").endswith("FirebaseInitProvider") for p in app.findall("provider"))
+        assert any(p.get(ANDROID + "name") == "firebase_messaging_auto_init_enabled" and p.get(ANDROID + "value") == "false"
+                   for p in app.findall("meta-data"))
+        assert "Billing SDK resuelto: com.android.billingclient:billing:9.1.0" in (evidencia / "integracion-103.log").read_text()
+        dex = [p.read_bytes() for p in (RAIZ / "build/app/intermediates/dex/release/minifyReleaseWithR8").glob("**/*.dex")]
+        assert any(b"cercly/billing/qa" in x and b"play_deshabilitado" in x for x in dex)
+        nativo = (RAIZ / "build/app/generated/source/buildConfig/release/com/cercly/cercly/BuildConfig.java").read_text()
+        assert 'PROXIMITY_RELEASE_103 = true' in nativo
+        assert 'PROXIMITY_URL = "' + integrado["SUPABASE_URL"] + '"' in nativo
+        assert 'PROXIMITY_KEY = "' + integrado["SUPABASE_PUBLISHABLE_KEY"] + '"' in nativo
+        print("PASS integracion-103-manifiesto-y-binarios", flush=True)
+        funcional("integracion-103-sin-geofencing", integrado | {"CERCLY_103_GEOFENCING": "false"},
+                  tareas=(":app:metadataDeLicencia",), tipo="release")
+        manifiesto = ET.parse(evidencia / "integracion-103-sin-geofencing.xml").getroot()
+        assert "android.permission.ACCESS_BACKGROUND_LOCATION" not in {p.get(ANDROID + "name") for p in manifiesto.findall("uses-permission")}
+        for clave in ("CERCLY_DIFUSION_PATROCINADA", "CERCLY_ANDROID_BILLING_LICENSE_QA", "CERCLY_ANDROID_BILLING_FUNCTIONAL", "CERCLY_STAGING"):
+            funcional("integracion-103-" + clave.lower(), integrado | {clave: "true"},
+                      rechazo="Billing funcional requiere solo la configuración pública de Alpha")
+        return
 
     funcional("funcional", tareas=(":app:pruebasBillingFuncional",), tipo="release")
     assert "Billing SDK resuelto: com.android.billingclient:billing:9.1.0" in (

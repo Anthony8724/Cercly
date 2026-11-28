@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 
+import '../../config/actualizacion_103.dart';
 import '../../config/billing_functional_options.dart';
 import '../../config/billing_license_options.dart';
 import '../../config/billing_usb_options.dart';
@@ -12,6 +13,7 @@ class EnvironmentBanner extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    if (Actualizacion103.habilitada) return child;
     final showStaging = staging ?? const bool.fromEnvironment('CERCLY_STAGING');
     if (!showStaging &&
         !BillingFunctionalOptions.enabled &&

@@ -38,7 +38,7 @@ class MainActivity : FlutterActivity() {
                     "register" -> Engine.register(this, call.argument<String>("zones") ?: "[]") { result.success(it) }
                     "remove" -> { Engine.remove(this); result.success(null) }
                     "requestForegroundPermissions" -> {
-                        if (!BuildConfig.PROXIMITY_LOCAL_QA) {
+                        if (!(BuildConfig.PROXIMITY_LOCAL_QA || BuildConfig.PROXIMITY_RELEASE_103)) {
                             result.success(false)
                         } else {
                             val permissions = if (checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) != PackageManager.PERMISSION_GRANTED)
@@ -53,7 +53,7 @@ class MainActivity : FlutterActivity() {
                     "requestBackgroundPermission" -> {
                         val foregroundGranted = checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
                         when {
-                            !BuildConfig.PROXIMITY_LOCAL_QA || !foregroundGranted -> result.success(false)
+                            !(BuildConfig.PROXIMITY_LOCAL_QA || BuildConfig.PROXIMITY_RELEASE_103) || !foregroundGranted -> result.success(false)
                             Build.VERSION.SDK_INT >= 30 -> result.success(openApplicationSettings())
                             Build.VERSION.SDK_INT == 29 -> {
                                 requestPermissions(arrayOf(Manifest.permission.ACCESS_BACKGROUND_LOCATION), 4922)
@@ -79,7 +79,7 @@ class MainActivity : FlutterActivity() {
     } catch (_: Exception) { false }
 
     private fun payload(intent: Intent?): Map<String, String>? {
-        if (!BuildConfig.PROXIMITY_LOCAL_QA) return null
+        if (!(BuildConfig.PROXIMITY_LOCAL_QA || BuildConfig.PROXIMITY_RELEASE_103)) return null
         val establishment = intent?.getStringExtra(Engine.EXTRA_ID) ?: return null
         val promotion = intent.getStringExtra(Engine.EXTRA_PROMOTION) ?: return null
         val session = intent.getStringExtra(Engine.EXTRA_SESSION) ?: return null

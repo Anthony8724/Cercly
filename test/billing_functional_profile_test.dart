@@ -1,16 +1,20 @@
 import 'dart:convert';
 
+import 'package:cercly/config/actualizacion_103.dart';
 import 'package:cercly/config/alpha_supabase_client.dart';
 import 'package:cercly/config/billing_functional_options.dart';
 import 'package:cercly/features/administracion/screens/panel_administrador_screen.dart';
 import 'package:cercly/features/auth/screens/auth_gate.dart';
 import 'package:cercly/features/establecimientos/screens/panel_establecimiento_screen.dart';
 import 'package:cercly/features/explorar/screens/navegacion_principal_screen.dart';
+import 'package:cercly/features/notificaciones/services/production_geofencing_service.dart';
+import 'package:cercly/features/notificaciones/widgets/production_proximity_section.dart';
 import 'package:cercly/features/propietario/billing/play_qa.dart';
 import 'package:cercly/features/propietario/screens/panel_propietario_screen.dart';
 import 'package:cercly/features/ugc/ugc_screen.dart';
 import 'package:cercly/features/promociones/widgets/patrocinios_admin.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
@@ -148,4 +152,99 @@ void main() {
     expect(llamadas, contains('/rest/v1/rpc/ugc_denuncias_admin'));
     expect(llamadas.where((ruta) => ruta.contains('patrocin')), isEmpty);
   }, skip: !BillingFunctionalOptions.enabled);
+  testWidgets(
+    'release 30 monta el panel comercial y regresa a Mi negocio al retirarlo',
+    (tester) async {
+      final capacidades = Actualizacion103();
+      final user = Supabase.instance.client.auth.currentUser!;
+      SharedPreferences.setMockInitialValues({
+        'cercly_modo_cuenta_$nombre': 'propietario',
+      });
+      await tester.pumpWidget(
+        Actualizacion103Scope(
+          notifier: capacidades,
+          child: MaterialApp(
+            home: AuthGate(authStateChanges: Stream.value(user)),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('Mi negocio'), findsOneWidget);
+      capacidades.value = (
+        comercial: true,
+        radar: false,
+        geofencing: false,
+        fcm: false,
+        consultado: true,
+      );
+      await tester.pumpAndSettle();
+      expect(find.byType(PanelPropietarioScreen), findsOneWidget);
+      expect(billingQaVisible, isFalse);
+      capacidades.value = (
+        comercial: false,
+        radar: false,
+        geofencing: false,
+        fcm: false,
+        consultado: true,
+      );
+      await tester.pumpAndSettle();
+      expect(find.byType(PanelPropietarioScreen), findsNothing);
+      expect(find.text('Mi negocio'), findsOneWidget);
+      expect(Supabase.instance.client.auth.currentUser?.id, nombre);
+      await tester.pumpWidget(const SizedBox());
+      capacidades.dispose();
+    },
+    skip: !Actualizacion103.habilitada,
+  );
+  testWidgets(
+    'el permiso de segundo plano sigue a los permisos de ubicación y avisos',
+    (tester) async {
+      final visible = Actualizacion103()
+        ..value = (
+          comercial: false,
+          radar: true,
+          geofencing: true,
+          fcm: false,
+          consultado: true,
+        );
+      final canal = const MethodChannel(
+        ProductionGeofencingService.channelName,
+      );
+      final messenger = tester.binding.defaultBinaryMessenger;
+      var permisoNotificar = false;
+      messenger.setMockMethodCallHandler(canal, (llamada) async {
+        if (llamada.method == 'status') {
+          return {
+            'consent': true,
+            'precise': true,
+            'notifications': permisoNotificar,
+            'foregroundAlerts': true,
+          };
+        }
+        if (llamada.method == 'requestForegroundPermissions') {
+          permisoNotificar = true;
+          return true;
+        }
+        fail('Solicitud prematura a Android: ${llamada.method}');
+      });
+      addTearDown(() => messenger.setMockMethodCallHandler(canal, null));
+      await tester.pumpWidget(
+        Actualizacion103Scope(
+          notifier: visible,
+          child: const MaterialApp(
+            home: Scaffold(body: ProductionProximitySection()),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      final siguiente = find.text('Configurar ubicación en segundo plano');
+      expect(siguiente, findsNothing);
+      await tester.tap(find.text('Conceder permisos de ubicación y avisos'));
+      await tester.pumpAndSettle();
+      expect(siguiente, findsOneWidget);
+      await tester.pumpWidget(const SizedBox());
+      visible.dispose();
+    },
+    skip: !Actualizacion103.geofencingIncluido,
+  );
 }

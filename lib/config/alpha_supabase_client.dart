@@ -1,12 +1,15 @@
 import 'package:http/http.dart' as http;
 
+import 'actualizacion_103.dart';
 import 'billing_functional_options.dart';
 
 /// Limita el cliente Supabase del release funcional a los contratos de Alpha.
 /// Supabase sigue autenticando y aplicando RLS. Este filtro no otorga permisos.
 final class AlphaSupabaseClient extends http.BaseClient {
-  AlphaSupabaseClient([http.Client? transport])
+  AlphaSupabaseClient([http.Client? transport, this.actualizacion])
     : _transport = transport ?? http.Client();
+
+  final Actualizacion103? actualizacion;
 
   final http.Client _transport;
 
@@ -45,6 +48,34 @@ final class AlphaSupabaseClient extends http.BaseClient {
     'ugc_normas_publicacion',
     'ugc_revisar_denuncia',
   };
+  static const _comercial = {
+    'monetizacion_panel_resumen',
+    'monetizacion_planes',
+    'monetizacion_promociones_vigentes',
+    'monetizacion_reservar_promocion',
+    'monetizacion_resumen',
+    'patrocinio_accion_propietario',
+    'patrocinio_admin_decidir',
+    'patrocinio_admin_pendientes',
+    'patrocinio_catalogo',
+    'patrocinio_elegibilidad',
+    'patrocinio_estadisticas',
+    'patrocinio_historial',
+    'patrocinio_publico_vigente',
+    'patrocinio_registrar_evento',
+  };
+  static const _fcm = {
+    'registrar_mi_instalacion_fcm',
+    'proximidad_abrir_aviso_fcm',
+  };
+  static const _radar = {
+    'proximidad_configurar_radar',
+    'proximidad_candidatas',
+    'proximidad_reservar_radar',
+    'proximidad_autorizar_presentacion',
+    'proximidad_finalizar',
+    'proximidad_puede_abrir',
+  };
   static const _tables = {
     'categorias': {'GET'},
     'subcategorias': {'GET'},
@@ -61,7 +92,7 @@ final class AlphaSupabaseClient extends http.BaseClient {
   };
   static const _buckets = {'establecimientos-imagenes', 'promociones-imagenes'};
 
-  static bool admite(String metodo, Uri uri) {
+  bool _admite(String metodo, Uri uri) {
     if (uri.scheme != 'https' ||
         uri.origin != BillingFunctionalOptions.origin ||
         uri.userInfo.isNotEmpty ||
@@ -83,9 +114,12 @@ final class AlphaSupabaseClient extends http.BaseClient {
     return switch (segmentos) {
       ['auth', 'v1', final ruta] => _auth[ruta]?.contains(metodo) == true,
       ['functions', 'v1', final ruta] =>
-        metodo == 'POST' && _functions.contains(ruta),
-      ['rest', 'v1', 'rpc', final rpc] =>
-        metodo == 'POST' && _rpc.contains(rpc),
+        metodo == 'POST' &&
+            (_functions.contains(ruta) ||
+                (Actualizacion103.habilitada &&
+                    actualizacion?.value.fcm == true &&
+                    ruta == 'evaluar-promocion-push')),
+      ['rest', 'v1', 'rpc', final rpc] => metodo == 'POST' && _admiteRpc(rpc),
       ['rest', 'v1', final tabla] => _tables[tabla]?.contains(metodo) == true,
       ['storage', 'v1', 'object', 'sign', final bucket, _, ...] =>
         metodo == 'POST' && _buckets.contains(bucket),
@@ -97,9 +131,28 @@ final class AlphaSupabaseClient extends http.BaseClient {
     };
   }
 
+  bool _admiteRpc(String rpc) {
+    if (_rpc.contains(rpc)) return true;
+    if (!Actualizacion103.habilitada) return false;
+    final capacidades = actualizacion?.value;
+    if (capacidades == null) return false;
+    return rpc == Actualizacion103.rpc ||
+        rpc == 'retirar_mi_instalacion_fcm' ||
+        (capacidades.consultado &&
+            rpc == 'configurar_mis_alertas_push_promociones') ||
+        (capacidades.fcm && _fcm.contains(rpc)) ||
+        (capacidades.comercial && _comercial.contains(rpc)) ||
+        (capacidades.radar && _radar.contains(rpc)) ||
+        (Actualizacion103.geofencingIncluido &&
+            (rpc == 'configurar_mis_alertas_geofencing' ||
+                (capacidades.geofencing &&
+                    (rpc == 'proximidad_puede_abrir' ||
+                        rpc == 'proximidad_candidatas'))));
+  }
+
   @override
   Future<http.StreamedResponse> send(http.BaseRequest request) {
-    if (!admite(request.method, request.url)) {
+    if (!_admite(request.method, request.url)) {
       throw http.ClientException(
         'Operación fuera del perfil funcional de Cercly.',
       );

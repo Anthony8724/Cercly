@@ -592,6 +592,14 @@ class FcmPushService implements FreshLocationPushEvaluator {
     }
   }
 
+  Future<bool> _permisoVigente() async {
+    try {
+      return await _messaging.hasPermission();
+    } catch (_) {
+      return false;
+    }
+  }
+
   Future<void> _handleForeground(
     FcmPromotionMessage message,
     String userId,
@@ -606,6 +614,7 @@ class FcmPushService implements FreshLocationPushEvaluator {
     }
     final config = await _preferences.cargar();
     if (config.pushPromocionesActivadas &&
+        await _permisoVigente() &&
         !_retiring &&
         _currentUserId() == userId) {
       _showForegroundMessage?.call(message);
@@ -623,6 +632,7 @@ class FcmPushService implements FreshLocationPushEvaluator {
     }
     final config = await _preferences.cargar();
     if (config.pushPromocionesActivadas &&
+        await _permisoVigente() &&
         !_retiring &&
         _currentUserId() == userId) {
       await _openPromotion?.call(message);

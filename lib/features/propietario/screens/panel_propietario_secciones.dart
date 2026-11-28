@@ -562,7 +562,7 @@ class _Plan extends StatelessWidget {
       Text(
         'Estadísticas ${nivelEstadisticas(plan.estadisticas).toLowerCase()}',
       ),
-      if (plan.difusionPrevista)
+      if (plan.difusionPrevista && !Actualizacion103.habilitada)
         ExpansionTile(
           tilePadding: EdgeInsets.zero,
           title: Text(

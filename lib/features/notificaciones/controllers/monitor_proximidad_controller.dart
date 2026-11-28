@@ -5,6 +5,7 @@ import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
+import '../../../config/actualizacion_103.dart';
 import '../../../config/billing_functional_options.dart';
 import '../../explorar/models/ubicacion_usuario.dart';
 import '../../explorar/services/ubicacion_service.dart';
@@ -51,7 +52,9 @@ class MonitorProximidadController extends ChangeNotifier {
            ),
        _proximidad =
            proximidad ??
-           (promocionesService == null && !BillingFunctionalOptions.enabled
+           (promocionesService == null &&
+                   (!BillingFunctionalOptions.enabled ||
+                       Actualizacion103.habilitada)
                ? ProximidadValidadaService()
                : null),
        _control = control ?? ControlNotificacionesPromocion(),
@@ -231,11 +234,14 @@ class MonitorProximidadController extends ChangeNotifier {
     _consultando = true;
     final generacion = _generacionRadar;
     final usuarioAlInicio = _usuarioId();
-    final sesionOriginal = _proximidad == null ? null : _sesionActual();
+    final proximidad = BillingFunctionalOptions.radarValidado
+        ? _proximidad
+        : null;
+    final sesionOriginal = proximidad == null ? null : _sesionActual();
     bool sesionVigente() =>
         _sesionSigueVigente(usuarioAlInicio) &&
         !SessionNotificationBarrier.blocked &&
-        (_proximidad == null ||
+        (proximidad == null ||
             SessionNotificationBarrier.sameSession(
               sesionOriginal,
               _sesionActual(),
@@ -249,7 +255,7 @@ class MonitorProximidadController extends ChangeNotifier {
                 generacion == _generacionRadar));
 
     try {
-      if (_proximidad != null && !mostrarEnRadar) return;
+      if (proximidad != null && !mostrarEnRadar) return;
       final configuracion = await _preferencias.cargar();
       if (!sesionVigente()) return;
       if (!configuracion.activadas &&
@@ -326,7 +332,7 @@ class MonitorProximidadController extends ChangeNotifier {
           await (fuenteUbicacion as PrecisionUbicacionService)
                   .ubicacionPrecisa() !=
               false;
-      if (_proximidad != null && !await precisionPermitida()) {
+      if (proximidad != null && !await precisionPermitida()) {
         _ultimoResultadoDiagnostico = 'ubicacion_imprecisa_o_desactualizada';
         return;
       }
@@ -359,7 +365,7 @@ class MonitorProximidadController extends ChangeNotifier {
       final ubicacion = resultado.ubicacion!;
       late final List<PromocionDestacadaModel> promociones;
       final servicioPromociones = _promocionesService;
-      if (_proximidad case final servidor?) {
+      if (proximidad case final servidor?) {
         if (usuarioAlInicio == null) return;
         promociones = await servidor.candidatas(
           ubicacion,
@@ -515,7 +521,7 @@ class MonitorProximidadController extends ChangeNotifier {
           return;
         }
         final servicio = _notificaciones;
-        final servidor = _proximidad;
+        final servidor = proximidad;
         String? reserva;
         var autorizada = false;
         if (servidor != null) {

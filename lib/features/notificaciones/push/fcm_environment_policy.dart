@@ -1,13 +1,14 @@
 import '../../../config/supabase_options.dart';
+import '../../../config/actualizacion_103.dart';
 
-/// Promotional push remains disabled in all builds until a separate review.
+/// El FCM orgánico exige el perfil oficial y disponibilidad del servicio.
 class FcmEnvironmentPolicy {
   const FcmEnvironmentPolicy({
     required this.staging,
     required this.optIn,
     required this.url,
     this.productionOptIn = false,
-  });
+  }) : actualizacion103 = false;
 
   const FcmEnvironmentPolicy.build()
     : staging = const bool.fromEnvironment('CERCLY_STAGING'),
@@ -15,7 +16,8 @@ class FcmEnvironmentPolicy {
       productionOptIn = const bool.fromEnvironment(
         'CERCLY_FCM_PRODUCTION_ENABLED',
       ),
-      url = SupabaseOptions.url;
+      url = SupabaseOptions.url,
+      actualizacion103 = Actualizacion103.habilitada;
 
   static const stagingUrl = 'https://dlajxviqhkdcqnmczhvr.supabase.co';
 
@@ -26,5 +28,9 @@ class FcmEnvironmentPolicy {
   final bool productionOptIn;
   final String url;
 
-  bool get enabled => false;
+  final bool actualizacion103;
+  bool get enabled =>
+      actualizacion103 &&
+      url == productionUrl &&
+      Actualizacion103.actual.value.fcm;
 }
