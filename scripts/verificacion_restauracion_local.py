@@ -1,0 +1,380 @@
+"""Reglas de verificación de una restauración local aislada de Staging.
+
+Herramienta de verificación: funciones puras y SQL de solo lectura (las
+pruebas de comportamiento se ejecutan con savepoints y terminan en rollback).
+No cambian la app, ni las migraciones, ni ningún entorno remoto.
+"""
+
+import json
+import re
+
+from comparar_esquemas_respaldo import literal
+
+# Lote cerrado de diez migraciones autorizadas condicionalmente para Staging.
+STAGING_103_ALLOWED = (
+    '20261119231916', '20261120034446', '20261125180000', '20261125213337',
+    '20261125213338', '20261125215900', '20261126001850', '20261126005705',
+    '20261126024942', '20261128145952',
+)
+STAGING_103_PLAN_BASE = 'f0ee9ad36085053b79373c7e9cdf6dfacbb22288'
+STAGING_103_PLAN_MARKER = 'CERCly_51_PASS'
+APP_ROLES = ('anon', 'authenticated')
+
+
+# ---------------------------------------------------------------- secuencias
+def _is_int(value):
+    return type(value) is int
+
+
+def compare_sequences(source_sequences, restored_sequences, source_state, read_state):
+    """read_state(schema, name) devuelve la lista de filas de wrapped().
+
+    Exige exactamente una fila, last_value entero e is_called booleano.
+    Devuelve la lista de fallos; vacía significa equivalente.
+    """
+    key = lambda row: (row['schemaname'], row['sequencename'])
+    src = [key(x) for x in source_sequences]
+    dst = [key(x) for x in restored_sequences]
+    failures = []
+    if len(set(src)) != len(src) or len(set(dst)) != len(dst):
+        failures.append({'reason': 'DUPLICATE_SEQUENCE'})
+    names = {s + '.' + n for s, n in src}
+    for k in sorted(set(src) - set(dst)):
+        failures.append({'sequence': '.'.join(k), 'reason': 'MISSING_IN_RESTORED'})
+    for k in sorted(set(dst) - set(src)):
+        failures.append({'sequence': '.'.join(k), 'reason': 'EXTRA_IN_RESTORED'})
+    for k in sorted(set(source_state) - names):
+        failures.append({'sequence': k, 'reason': 'ARCHIVED_STATE_WITHOUT_SEQUENCE'})
+    for k in sorted(names - set(source_state)):
+        failures.append({'sequence': k, 'reason': 'ARCHIVED_STATE_MISSING'})
+    for s, n in sorted(set(src) & set(dst)):
+        label = s + '.' + n
+        expected = source_state.get(label)
+        if expected is None:
+            continue
+        if not (isinstance(expected, dict) and set(expected) == {'last_value', 'is_called'}
+                and _is_int(expected['last_value']) and type(expected['is_called']) is bool):
+            failures.append({'sequence': label, 'reason': 'ARCHIVED_STATE_SHAPE'})
+            continue
+        rows = read_state(s, n)
+        if not isinstance(rows, list) or len(rows) != 1:
+            failures.append({'sequence': label, 'reason': 'ROW_COUNT_NOT_ONE',
+                             'rows': len(rows) if isinstance(rows, list) else None})
+            continue
+        row = rows[0]
+        if not (isinstance(row, dict) and set(row) == {'last_value', 'is_called'}
+                and _is_int(row['last_value']) and type(row['is_called']) is bool):
+            failures.append({'sequence': label, 'reason': 'RESTORED_STATE_SHAPE'})
+            continue
+        if row['last_value'] != expected['last_value']:
+            failures.append({'sequence': label, 'reason': 'LAST_VALUE_DIFFERS'})
+        if row['is_called'] != expected['is_called']:
+            failures.append({'sequence': label, 'reason': 'IS_CALLED_DIFFERS'})
+    return failures
+
+
+def sequence_state_sql(schema, name):
+    ident = lambda s: '"' + s.replace('"', '""') + '"'
+    return ("select coalesce(jsonb_agg(to_jsonb(x)),'[]'::jsonb) from "
+            f"(select last_value,is_called from {ident(schema)}.{ident(name)}) x;")
+
+
+# ----------------------------------------------------------- plan y ensayo
+def build_staging_103_plan(prior, allowed, read_migration):
+    """Reconstrucción exacta del plan de una transacción.
+
+    read_migration(version) -> (nombre, contenido original en el commit base).
+    """
+    if len(set(prior) | set(allowed)) != len(prior) + len(allowed) \
+            or sorted(list(prior) + list(allowed)) != list(prior) + list(allowed):
+        raise ValueError('PLAN_VERSIONS_NOT_ORDERED_OR_OVERLAPPING')
+    quoted = lambda v: "'" + v.replace("'", "''") + "'"
+    expected = lambda vs: 'array[' + ','.join(map(quoted, vs)) + ']::text[]'
+    before = f"""-- Cercly Staging 1.0.3 lista cerrada
+begin;
+set local role postgres;
+set local lock_timeout='5s';
+set local statement_timeout='60s';
+lock table supabase_migrations.schema_migrations in share row exclusive mode;
+do $guard$
+begin
+ if (select array_agg(version order by version) from supabase_migrations.schema_migrations)
+       is distinct from {expected(prior)} then
+   raise exception 'unexpected initial migration history';
+ end if;
+end;
+$guard$;
+"""
+    after = f"""
+do $guard$
+begin
+ if (select array_agg(version order by version) from supabase_migrations.schema_migrations)
+      is distinct from {expected(list(prior) + list(allowed))} then
+   raise exception 'unexpected final migration history';
+ end if;
+ if public.cercly_actualizacion_103() is distinct from
+     '{{"comercial":false,"radar":false,"geofencing":false,"fcm":false}}'::jsonb then
+   raise exception 'unexpected release gates';
+ end if;
+ if has_function_privilege('anon','public.admin_usuarios_activos_detalle(integer,integer,integer)','EXECUTE')
+ or not has_function_privilege('authenticated','public.admin_usuarios_activos_detalle(integer,integer,integer)','EXECUTE')
+ or has_schema_privilege('authenticated','cercly_comercial_privado','USAGE')
+ or to_regnamespace('cercly_difusion_privado') is not null then
+   raise exception 'unexpected privileges or sponsored notification schema';
+ end if;
+end;
+$guard$;
+commit;
+select '{STAGING_103_PLAN_MARKER}';
+"""
+    units = []
+    for version in allowed:
+        name, original = read_migration(version)
+        if (len(re.findall(r'^begin;\s*$', original, re.M | re.I)) != 1
+                or len(re.findall(r'^commit;\s*$', original, re.M | re.I)) != 1
+                or not re.search(r'^commit;\s*\Z', original, re.M | re.I)
+                or re.search(r'^\\', original, re.M)):
+            raise ValueError('MIGRATION_SHAPE_NOT_REVIEWED')
+        body = re.sub(r'^(?:begin|commit);[^\S\n]*$', '', original, flags=re.M | re.I)
+        marker = '$cercly_history_' + version + '$'
+        if marker in original:
+            raise ValueError('MIGRATION_CONTAINS_HISTORY_MARKER')
+        units.append(body + '\ninsert into supabase_migrations.schema_migrations(version,name,statements) values ('
+                     + quoted(version) + ',' + quoted(name) + ',array[' + marker + original + marker + ']);\n')
+    return before + ''.join(units) + after
+
+
+def verify_rehearsal_output(output, marker=STAGING_103_PLAN_MARKER):
+    lines = [line for line in output.splitlines() if line.strip()]
+    return bool(lines) and lines[-1] == marker and output.count(marker) == 1
+
+
+def verify_migration_history(source_versions, after_versions, allowed):
+    source_versions, after_versions = list(source_versions), list(after_versions)
+    return (not set(source_versions) & set(allowed)
+            and len(set(allowed)) == len(allowed)
+            and after_versions == sorted(set(source_versions) | set(allowed))
+            and len(after_versions) == len(source_versions) + len(allowed))
+
+
+def verify_recorded_statements(recorded, read_migration, allowed):
+    """recorded: filas {version,name,statements} de las versiones nuevas."""
+    by_version = {row['version']: row for row in recorded}
+    if sorted(by_version) != sorted(allowed) or len(recorded) != len(allowed):
+        return False
+    for version in allowed:
+        name, original = read_migration(version)
+        row = by_version[version]
+        if row['name'] != name or row['statements'] != [original]:
+            return False
+    return True
+
+
+# --------------------------------------------------------------------- RLS
+EXPOSURE_SQL = """select coalesce(jsonb_agg(to_jsonb(x) order by x.schema,x.name),'[]'::jsonb) from (
+ select n.nspname schema,c.relname name,c.relkind::text relkind,c.relrowsecurity rls,c.relforcerowsecurity force_rls,
+  exists(select 1 from pg_catalog.pg_depend d where d.classid='pg_catalog.pg_class'::regclass and d.objid=c.oid and d.deptype='e') extension_member,
+  coalesce((select lower(o.option_value) from pg_catalog.pg_options_to_table(c.reloptions) o where o.option_name='security_invoker'),'false') security_invoker,
+  (select count(*) from pg_catalog.pg_policy p where p.polrelid=c.oid) policies,
+  (select jsonb_object_agg(r.rolname,jsonb_build_object(
+     'usage',has_schema_privilege(r.oid,n.oid,'USAGE'),
+     'select',has_any_column_privilege(r.oid,c.oid,'SELECT'),
+     'insert',has_any_column_privilege(r.oid,c.oid,'INSERT'),
+     'update',has_any_column_privilege(r.oid,c.oid,'UPDATE'),
+     'delete',c.relkind in ('r','p','v') and has_table_privilege(r.oid,c.oid,'DELETE'),
+     'truncate',c.relkind in ('r','p') and has_table_privilege(r.oid,c.oid,'TRUNCATE')))
+   from pg_catalog.pg_roles r where r.rolname in ('anon','authenticated')) roles
+ from pg_catalog.pg_class c join pg_catalog.pg_namespace n on n.oid=c.relnamespace
+ where n.nspname !~ '^pg_' and n.nspname<>'information_schema' and c.relkind in ('r','p','v','m')) x;"""
+
+
+def evaluate_exposure(rows):
+    """Invariantes de exposición para anon y authenticated."""
+    failures, notes = [], {'extension_tables_readable': [], 'tables_exposed': 0}
+    for row in rows:
+        label = row['schema'] + '.' + row['name']
+        exposed = {role: p for role, p in (row['roles'] or {}).items()
+                   if p['usage'] and any(p[k] for k in ('select', 'insert', 'update', 'delete', 'truncate'))}
+        if not exposed:
+            continue
+        writes = {role: [k for k in ('insert', 'update', 'delete', 'truncate') if p[k]] for role, p in exposed.items()}
+        if row['relkind'] in ('r', 'p'):
+            notes['tables_exposed'] += 1
+            if row['extension_member']:
+                if any(writes.values()):
+                    failures.append({'object': label, 'reason': 'EXTENSION_TABLE_WRITABLE_BY_APP_ROLE', 'writes': writes})
+                else:
+                    notes['extension_tables_readable'].append(label)
+            elif not row['rls']:
+                failures.append({'object': label, 'reason': 'EXPOSED_TABLE_WITHOUT_RLS', 'roles': sorted(exposed)})
+            for role, actions in writes.items():
+                if 'truncate' in actions:
+                    failures.append({'object': label, 'reason': 'TRUNCATE_BYPASSES_RLS', 'role': role})
+        elif not row['extension_member'] and row['security_invoker'] not in ('true', 'on', '1'):
+            failures.append({'object': label, 'reason': 'EXPOSED_VIEW_WITHOUT_SECURITY_INVOKER', 'roles': sorted(exposed)})
+    return failures, notes
+
+
+TARGETS_SQL = """select coalesce(jsonb_agg(to_jsonb(x) order by x.schema,x.name),'[]'::jsonb) from (
+ select n.nspname schema,c.relname name,c.relkind::text relkind,
+  (select a.attname from pg_catalog.pg_attribute a where a.attrelid=c.oid and a.attnum>0 and not a.attisdropped
+     and a.attgenerated='' and a.attidentity<>'a' and has_column_privilege({role},c.oid,a.attnum,'UPDATE')
+   order by a.attnum limit 1) col,
+  (select a.attname from pg_catalog.pg_attribute a where a.attrelid=c.oid and a.attnum>0 and not a.attisdropped
+     and a.attgenerated='' and a.attidentity='' and (a.atthasdef or not a.attnotnull) and has_column_privilege({role},c.oid,a.attnum,'UPDATE')
+   order by a.atthasdef desc,a.attnum limit 1) blind_col
+ from pg_catalog.pg_class c join pg_catalog.pg_namespace n on n.oid=c.relnamespace
+ where n.nspname !~ '^pg_' and n.nspname<>'information_schema' and c.relkind in ('r','p','v','m')) x;"""
+
+
+def targets_sql(role):
+    if role not in APP_ROLES:
+        raise ValueError('UNSUPPORTED_PROBE_ROLE')
+    return TARGETS_SQL.format(role=literal(role))
+
+
+def probe_sql(role, claims_sql, targets):
+    """Prueba real de SELECT/UPDATE/DELETE como `role` con claims JWT.
+
+    UPDATE se prueba dos veces: `set c=c` lee la columna (aplica también las
+    políticas SELECT) y `set c=default` es a ciegas (solo políticas UPDATE).
+    DELETE sin WHERE también es a ciegas. Un error de restricción en la
+    variante a ciegas queda como resultado `error:` y se informa en el resumen.
+
+    Cada sentencia corre en su propio subbloque que SIEMPRE se deshace
+    (incluso si tiene éxito), y la transacción entera termina en rollback.
+    claims_sql es una expresión SQL que devuelve el JSON de claims como texto.
+    """
+    if role not in APP_ROLES:
+        raise ValueError('UNSUPPORTED_PROBE_ROLE')
+    role_lit = literal(role)
+    actions = []
+    for verb, stmt in (('select', "format('select count(*) from %I.%I',t.schema,t.name)"),
+                       ('update', "format('update %I.%I set %I=%I',t.schema,t.name,t.col,t.col)"),
+                       ('update_blind', "format('update %I.%I set %I=default',t.schema,t.name,t.blind_col)"),
+                       ('delete', "format('delete from %I.%I',t.schema,t.name)")):
+        get = 'execute ' + stmt + ' into n;' if verb == 'select' else 'execute ' + stmt + '; get diagnostics n=row_count;'
+        cond = {'select': 'true', 'update': "t.relkind in ('r','p') and t.col is not null",
+                'update_blind': "t.relkind in ('r','p') and t.blind_col is not null",
+                'delete': "t.relkind in ('r','p')"}[verb]
+        actions.append(f"""
+  if {cond} then
+   begin
+    perform set_config('role',{role_lit},true);
+    {get}
+    raise exception using errcode='CP001',message=n::text;
+   exception
+    when sqlstate 'CP001' then insert into pg_temp.cercly_probe values (t.schema,t.name,'{verb}','rows:'||sqlerrm);
+    when insufficient_privilege then insert into pg_temp.cercly_probe values (t.schema,t.name,'{verb}','denied');
+    when others then insert into pg_temp.cercly_probe values (t.schema,t.name,'{verb}','error:'||sqlstate);
+   end;
+  elsif '{verb}' in ('update','update_blind') and t.relkind in ('r','p') then
+   insert into pg_temp.cercly_probe values (t.schema,t.name,'{verb}','no_column_privilege');
+  end if;""")
+    return f"""begin;
+set local statement_timeout='150s';
+create temp table cercly_probe(schema text,name text,action text,result text) on commit drop;
+select set_config('request.jwt.claims',({claims_sql}),true),
+       set_config('request.jwt.claim.sub',coalesce((({claims_sql})::jsonb->>'sub'),''),true),
+       set_config('request.jwt.claim.role',{role_lit},true) \\gset cercly_
+do $probe$
+declare t record; n bigint;
+begin
+ for t in select * from jsonb_to_recordset({literal(json.dumps(targets))}::jsonb) as x(schema text,name text,relkind text,col text,blind_col text) loop
+{''.join(actions)}
+ end loop;
+end
+$probe$;
+select coalesce(jsonb_agg(to_jsonb(p) order by p.schema,p.name,p.action),'[]'::jsonb) from pg_temp.cercly_probe p;
+rollback;"""
+
+
+def _rows(result):
+    return int(result[5:]) if result.startswith('rows:') else None
+
+
+def evaluate_probes(probes, exposure_rows, targets):
+    """probes: {'anon': [...], 'stranger': [...], 'owner': [...]}."""
+    failures = []
+    usage = {(r['schema'], r['name']): {role: p['usage'] for role, p in (r['roles'] or {}).items()}
+             for r in exposure_rows}
+    expected_actions = {}
+    for t in targets:
+        acts = {'select'}
+        if t['relkind'] in ('r', 'p'):
+            acts |= {'update', 'update_blind', 'delete'}
+        expected_actions[(t['schema'], t['name'])] = acts
+    for principal, rows in probes.items():
+        seen = {}
+        for row in rows:
+            seen.setdefault((row['schema'], row['name']), set()).add(row['action'])
+        if seen != expected_actions:
+            failures.append({'principal': principal, 'reason': 'PROBE_INCOMPLETE'})
+    for principal, role in (('anon', 'anon'), ('stranger', 'authenticated')):
+        for row in probes.get(principal, []):
+            n = _rows(row['result'])
+            key = (row['schema'], row['name'])
+            if row['action'] in ('update', 'update_blind', 'delete') and n is not None and n > 0:
+                failures.append({'principal': principal, 'object': '.'.join(key), 'action': row['action'],
+                                 'reason': 'WRITE_ON_EXISTING_ROWS_ALLOWED', 'rows': n})
+            if row['action'] == 'select' and not usage.get(key, {}).get(role, False) and row['result'] != 'denied':
+                failures.append({'principal': principal, 'object': '.'.join(key),
+                                 'reason': 'READ_WITHOUT_SCHEMA_USAGE_NOT_DENIED', 'result': row['result']})
+    if not any(row['action'] == 'update' and (_rows(row['result']) or 0) > 0 for row in probes.get('owner', [])):
+        failures.append({'principal': 'owner', 'reason': 'POSITIVE_CONTROL_VACUOUS'})
+    return failures
+
+
+def compare_visibility(before, after):
+    """Las tablas preexistentes no pueden volverse más visibles para anon ni para el ajeno."""
+    failures = []
+    for principal in ('anon', 'stranger'):
+        b = {(r['schema'], r['name']): r['result'] for r in before[principal] if r['action'] == 'select'}
+        a = {(r['schema'], r['name']): r['result'] for r in after[principal] if r['action'] == 'select'}
+        for key in sorted(set(b) & set(a)):
+            nb, na = _rows(b[key]), _rows(a[key])
+            if nb is None and na is not None and na > 0:
+                failures.append({'principal': principal, 'object': '.'.join(key), 'reason': 'NEWLY_READABLE'})
+            elif nb is not None and na is not None and na > nb:
+                failures.append({'principal': principal, 'object': '.'.join(key), 'reason': 'MORE_ROWS_VISIBLE'})
+        for key in sorted(set(a) - set(b)):
+            na = _rows(a[key])
+            if na is not None and na > 0:
+                failures.append({'principal': principal, 'object': '.'.join(key), 'reason': 'NEW_OBJECT_ROWS_VISIBLE'})
+    return failures
+
+
+def summarize_probes(probes):
+    out = {}
+    for principal, rows in probes.items():
+        counts = {}
+        for row in rows:
+            kind = 'rows>0' if (_rows(row['result']) or 0) > 0 else row['result'].split(':')[0]
+            counts.setdefault(row['action'], {}).setdefault(kind, 0)
+            counts[row['action']][kind] += 1
+        out[principal] = counts
+    return out
+
+
+# --------------------------------------------------------------------- TAP
+def check_tap(output):
+    plans = re.findall(r'^1\.\.(\d+)$', output, re.M)
+    numbers = re.findall(r'^ok (\d+)\b', output, re.M)
+    expected = int(plans[0]) if len(plans) == 1 else -1
+    if (expected < 1 or re.search(r'^(not ok|Bail out!|# Looks like)', output, re.M)
+            or numbers != [str(i) for i in range(1, expected + 1)]):
+        return None
+    return expected
+
+
+ALL_DATA_FINGERPRINT_SQL = """create or replace function pg_temp.cercly_all_fingerprints() returns jsonb language plpgsql as $$
+declare t record; h text; result jsonb := '{}'::jsonb;
+begin
+ for t in select n.nspname s,c.relname r from pg_catalog.pg_class c join pg_catalog.pg_namespace n on n.oid=c.relnamespace
+   where c.relkind in ('r','p') and n.nspname !~ '^pg_' and n.nspname<>'information_schema' order by 1,2 loop
+  execute format('select md5(coalesce(string_agg(j::text,chr(10) order by j::text),'''')) from (select to_jsonb(x) j from %I.%I x) y',t.s,t.r) into h;
+  result := result || jsonb_build_object(t.s||'.'||t.r,h);
+ end loop;
+ return result;
+end $$;
+select pg_temp.cercly_all_fingerprints();"""
