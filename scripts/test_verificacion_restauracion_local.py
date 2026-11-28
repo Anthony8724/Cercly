@@ -305,6 +305,8 @@ class CleanDatabase(unittest.TestCase):
                "create function f() returns void language sql as $$ insert into x values (1); $$;\n"
                "/* nota */ insert into storage.buckets(id) values ('b');\nupdate public.t set a=1;\ncommit;\n")
         self.assertEqual(migration_seed_statements(sql), ['insert into public.categorias(id) values (1)', "/* nota */ insert into storage.buckets(id) values ('b')"])
+        tmp = "begin;\ncreate temp table legacy on commit drop as select id from public.t;\ninsert into public.u select id from legacy;\ncreate table public.z(i int);\ncommit;\n"
+        self.assertEqual(migration_seed_statements(tmp), ['create temp table legacy on commit drop as select id from public.t', 'insert into public.u select id from legacy'])
 
     def test_truncate_sql(self):
         from verificacion_restauracion_local import clean_truncate_sql
