@@ -4,12 +4,14 @@ import copy,json,os,subprocess,tempfile,time,uuid
 from pathlib import Path
 from cercly_backup_catalog import QUERIES,wrapped,ident
 from clasificar_acl_relaciones_local import (classify_null_acl_representation,
-    relation_acl_decode_query,verify_reviewed_representation,REVIEWED_DEFAULT_RELATIONS)
+    relation_acl_decode_query,verify_reviewed_representation,REVIEWED_DEFAULT_RELATIONS,
+    REVIEWED_STAGING_103_DEFAULT_RELATIONS)
 from diagnostico_acl_relaciones_local import compare_relation_acl
 from test_correcciones_local import IMAGE
 from sql_local_session import clean_environment
 from recuperar_acl_relaciones_local import plan_postgis_acl_recovery
 from recuperar_propietarios_relaciones_local import plan_relation_owner_recovery
+from comparar_funciones_respaldo import compare_functions,function_acl_decode_query
 
 
 def main():
@@ -95,6 +97,84 @@ def main():
         checks['revoked_owner_privilege_is_a_real_difference']=revoked['representation_entry_count']==0 and any(row['entry']['privilege_type']=='SELECT' for row in revoked['classifications'][0]['default_acl_comparison']['additional_entries'])
         checks['outsider_remains_without_select']=sql("select not has_table_privilege('acl_fixture_outsider','qa.revoked','SELECT');")=='t'
         checks['fixtures_owner_is_not_superuser_or_bypass']=sql("select not rolsuper and not rolbypassrls and not rolinherit from pg_roles where rolname='acl_fixture_owner';")=='t'
+        sql('create database acl_staging_103 template template0 owner postgres;')
+        db='acl_staging_103'
+        expected_len=8*len(REVIEWED_STAGING_103_DEFAULT_RELATIONS)
+        for schema in sorted({key[0] for key in REVIEWED_STAGING_103_DEFAULT_RELATIONS}):
+            sql('create schema '+ident(schema)+';',db)
+        for (schema,table),(_,owner) in REVIEWED_STAGING_103_DEFAULT_RELATIONS.items():
+            relation=ident(schema)+'.'+ident(table)
+            sql(f'CREATE TABLE {relation} (id int); ALTER TABLE {relation} OWNER TO {ident(owner)};',db)
+        implicit=cat('relation_acl',db)
+        raw_implicit=storage(db)
+        live_rels=cat('relations',db)
+        def access_matrix():
+            return sql("""select n.nspname,c.relname,r.rolname,p.privilege,
+                  has_table_privilege(r.oid,c.oid,p.privilege)
+                from pg_class c join pg_namespace n on n.oid=c.relnamespace
+                cross join pg_roles r
+                cross join unnest(array['SELECT','MAINTAIN','SELECT WITH GRANT OPTION']) p(privilege)
+                where n.nspname in ('cercly_account_private','cercly_notification_private','cercly_rutas_privado','realtime')
+                  and c.relkind='r' and r.rolname in ('anon','authenticated','service_role','postgres','supabase_admin')
+                order by 1,2,3,4;""",db)
+        implicit_access=access_matrix()
+        for (schema,table),(_,owner) in REVIEWED_STAGING_103_DEFAULT_RELATIONS.items():
+            sql(f'GRANT ALL ON TABLE {ident(schema)}.{ident(table)} TO {ident(owner)};',db)
+        explicit=cat('relation_acl',db)
+        verified=classify_null_acl_representation(live_rels,live_rels,explicit,implicit,raw_implicit,decode)
+        verify_reviewed_representation(verified)
+        checks['staging_103_matches_all_64_archived_rows']=verified['representation_entry_count']==expected_len and not verified['remaining_comparison']['missing_entries'] and not verified['remaining_comparison']['additional_entries']
+        checks['staging_103_effective_privileges_and_grant_options_unchanged']=implicit_access==access_matrix() and all(line.endswith('|f') for line in implicit_access.splitlines() if line.split('|')[2] in ('anon','authenticated','service_role'))
+        unexpected=copy.deepcopy(verified)
+        selected=next(row for row in unexpected['classifications'] if row['schema']=='realtime')
+        selected['source_owner']=selected['restored_owner']='postgres'
+        try:verify_reviewed_representation(unexpected)
+        except ValueError:checks['staging_103_wrong_realtime_owner_rejected']=True
+        else:checks['staging_103_wrong_realtime_owner_rejected']=False
+        public=copy.deepcopy(explicit)
+        public[0]['grantee']='PUBLIC'
+        checks['staging_103_public_grant_remains_detected']=bool(classify_null_acl_representation(live_rels,live_rels,public,implicit,raw_implicit,decode)['remaining_comparison']['missing_entries'])
+        # ACL de funciones: conjunto de (grantee, grantor, privilegio, puede conceder) vía aclexplode.
+        sql('create role acl_fixture_reader nosuperuser noinherit nobypassrls;')
+        fn_f,fn_g,fn_h='qa_fn.f()','qa_fn.g()','qa_fn.h()'
+        def build_functions(db,grants):
+            sql(f'create database {db} template template0 owner postgres;')
+            sql("create schema qa_fn; create function qa_fn.f() returns int language sql as 'select 1'; create function qa_fn.g() returns int language sql as 'select 2'; alter function qa_fn.f() owner to acl_fixture_owner; alter function qa_fn.g() owner to acl_fixture_owner; revoke execute on function qa_fn.g() from public; grant execute on function qa_fn.g() to acl_fixture_reader;"+grants,db)
+            return cat('functions',db)
+        def fn_decode(db):return lambda raw:json.loads(sql(function_acl_decode_query(raw),db))
+        def fn_acl(rows,sig):return next(row['acl'] for row in rows if row['signature']==sig)
+        def can_execute(db,role,sig):return sql(f"select has_function_privilege('{role}','{sig}','EXECUTE')||'|'||has_function_privilege('{role}','{sig}','EXECUTE WITH GRANT OPTION');",db)
+        def fn_rejected(result,reason=None):return not result['equivalent'] and (reason is None or any(d.get('reason')==reason for d in result['differences']))
+        order_a='grant execute on function qa_fn.f() to postgres; grant execute on function qa_fn.f() to acl_fixture_reader;'
+        order_b='grant execute on function qa_fn.f() to acl_fixture_reader; grant execute on function qa_fn.f() to postgres;'
+        fa=build_functions('acl_fn_a',order_a);fb=build_functions('acl_fn_b',order_b)
+        checks['functions_reordered_acl_text_differs']=fn_acl(fa,fn_f)!=fn_acl(fb,fn_f) and ',=X/' in ','+fn_acl(fa,fn_f).strip('{}')
+        same=compare_functions(fa,fb,fn_decode('acl_fn_b'))
+        checks['functions_reordered_acl_accepted']=same['equivalent'] and same['acl_reordered']==[['qa_fn',fn_f]]
+        roles_fn=['anon','authenticated','service_role','postgres','acl_fixture_owner','acl_fixture_reader','acl_fixture_outsider']
+        checks['functions_reordered_effective_privileges_equal']=all(can_execute('acl_fn_a',r,s)==can_execute('acl_fn_b',r,s) for r in roles_fn for s in (fn_f,fn_g))
+        checks['functions_identical_catalog_accepted']=compare_functions(fa,copy.deepcopy(fa),fn_decode('acl_fn_a'))=={'equivalent':True,'differences':[],'acl_reordered':[]}
+        fx=build_functions('acl_fn_extra',order_a+' grant execute on function qa_fn.g() to anon;')
+        extra=compare_functions(fa,fx,fn_decode('acl_fn_extra'))
+        checks['functions_extra_grant_anon_with_public_revoked_rejected']=fn_rejected(extra,'ACL_ENTRIES_DIFFER') and any(e[0]=='anon' and e[2]=='EXECUTE' for d in extra['differences'] for e in d.get('additional_entries',[])) and can_execute('acl_fn_a','anon',fn_g)=='false|false' and can_execute('acl_fn_extra','anon',fn_g)=='true|false'
+        fm=build_functions('acl_fn_missing','grant execute on function qa_fn.f() to postgres;')
+        missing=compare_functions(fa,fm,fn_decode('acl_fn_missing'))
+        checks['functions_missing_grant_rejected']=fn_rejected(missing,'ACL_ENTRIES_DIFFER') and any(e[0]=='acl_fixture_reader' for d in missing['differences'] for e in d.get('missing_entries',[]))
+        fo=build_functions('acl_fn_option',order_a+' grant execute on function qa_fn.f() to acl_fixture_reader with grant option;')
+        checks['functions_grant_option_change_rejected']=fn_rejected(compare_functions(fa,fo,fn_decode('acl_fn_option')),'ACL_ENTRIES_DIFFER') and can_execute('acl_fn_option','acl_fixture_reader',fn_f)=='true|true'
+        fgr=copy.deepcopy(fa);row=next(r for r in fgr if r['signature']==fn_f)
+        row['acl']=row['acl'].replace('acl_fixture_reader=X/acl_fixture_owner','acl_fixture_reader=X/acl_fixture_outsider')
+        checks['functions_grantor_change_rejected']=row['acl']!=fn_acl(fa,fn_f) and fn_rejected(compare_functions(fa,fgr,fn_decode('acl_fn_a')),'ACL_ENTRIES_DIFFER')
+        fow=copy.deepcopy(fa);next(r for r in fow if r['signature']==fn_f)['owner']='postgres'
+        checks['functions_owner_change_rejected']=fn_rejected(compare_functions(fa,fow,fn_decode('acl_fn_a'))) and compare_functions(fa,fow,fn_decode('acl_fn_a'))['differences'][0]['attributes']==['owner']
+        fdrop=[r for r in fa if r['signature']!=fn_g]
+        checks['functions_missing_function_rejected']=any(d.get('missing')=='restored' for d in compare_functions(fa,fdrop,fn_decode('acl_fn_a'))['differences'])
+        hdef="create function qa_fn.h() returns int language sql as 'select 3'; alter function qa_fn.h() owner to acl_fixture_owner;"
+        fn_null=build_functions('acl_fn_null',order_a+hdef);fn_expl=build_functions('acl_fn_expl',order_a+hdef+' grant execute on function qa_fn.h() to public;')
+        checks['functions_null_vs_explicit_default_rejected']=fn_acl(fn_null,fn_h) is None and fn_acl(fn_expl,fn_h) is not None and fn_rejected(compare_functions(fn_null,fn_expl,fn_decode('acl_fn_expl')),'NULL_VS_EXPLICIT_ACL_NOT_REVIEWED')
+        try:function_acl_decode_query(None)
+        except ValueError:checks['functions_decoder_refuses_null_conversion']=True
+        else:checks['functions_decoder_refuses_null_conversion']=False
         # Integración de los dos grupos en una sola importación SINTÉTICA:
         # 43 diferencias de representación y 24 GRANT PostGIS realmente ausentes.
         operator='cercly_restore_operator_'+uuid.uuid4().hex[:8]
