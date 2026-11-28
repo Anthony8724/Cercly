@@ -905,3 +905,43 @@ def evaluate_channel_diagnostic(results, before_signatures, commercial_rls):
             problems.append({'suite': suite, 'reason': 'RESERVATIONS_OR_REQUIRED_ASSERTIONS_FAIL', 'failing': sorted(bad),
                              'missing_ok': sorted(must - set(ok)), 'error': first})
     return problems
+
+
+PROXIMITY_EXCLUDED_LINE = "select is((select transporte from cercly_difusion_privado.configuracion),'apagado','Sistema B puede seguir apagado');"
+PROXIMITY_EXCLUDED_REPLACEMENT = "select ok(to_regnamespace('cercly_difusion_privado') is null,'Sistema B ausente: migración de difusión excluida del lote');"
+
+
+def proximity_variant(text):
+    """Única sustitución aprobada: la afirmación que lee el esquema de la migración excluida."""
+    if text.count(PROXIMITY_EXCLUDED_LINE) != 1:
+        raise ValueError('PROXIMITY_VARIANT_CONTRACT_CHANGED')
+    return text.replace(PROXIMITY_EXCLUDED_LINE, PROXIMITY_EXCLUDED_REPLACEMENT)
+
+
+def evaluate_option_a(channels_on, normal_after, variant_result, commercial_rls):
+    """Criterio aprobado (opción A). channels_on: {suite: (rc,out,err)} con canales encendidos;
+    normal_after: firmas de la ejecución normal; variant_result: (rc,out,err) de la variante de proximidad."""
+    problems = []
+    rc, out, err = channels_on['monetizacion_planes_test.sql']
+    plan, ok, bad = tap_detail(out)
+    if rc != 0 or plan is None or sorted(ok + list(bad)) != list(range(1, plan + 1)) or set(bad) != {1}:
+        problems.append({'suite': 'monetizacion_planes_test.sql', 'reason': 'ONLY_ASSERTION_1_MAY_FAIL', 'failing': sorted(bad)})
+    if not commercial_rls or not all(x['rls'] for x in commercial_rls):
+        problems.append({'suite': 'monetizacion_planes_test.sql', 'reason': 'COMMERCIAL_TABLE_WITHOUT_RLS'})
+    if normal_after.get('proximidad_validacion_entrega_test.sql') != ['fail', [], 'ERROR:  relation "cercly_difusion_privado.configuracion" does not exist']:
+        problems.append({'suite': 'proximidad_validacion_entrega_test.sql', 'reason': 'MUST_FAIL_ONLY_ON_EXCLUDED_SCHEMA'})
+    rc, out, err = variant_result
+    variant_ok = rc == 0 and check_tap(out) is not None
+    if not variant_ok:
+        problems.append({'suite': 'proximidad_validacion_entrega_test.sql (variante)', 'reason': 'VARIANT_MUST_PASS_ENTIRELY',
+                         'failing': sorted(tap_detail(out)[2]), 'error': next((l.strip() for l in err.splitlines() if l.startswith('ERROR:')), '')})
+    allowed_bad = {'fcm_promotions_rules_test.sql': set(), 'geofencing_shared_test.sql': {20} if variant_ok else set()}
+    required = {'fcm_promotions_rules_test.sql': {12, 17, 22, 23, 27}, 'geofencing_shared_test.sql': {13, 15, 16}}
+    prior = 'ERROR:  Debes aceptar las normas de publicación vigentes antes de aportar contenido.'
+    for suite, must in required.items():
+        rc, out, err = channels_on[suite]
+        _, ok, bad = tap_detail(out)
+        first = next((l.strip() for l in err.splitlines() if l.startswith('ERROR:')), '')
+        if set(bad) - allowed_bad[suite] or not must <= set(ok) or 'invalid input syntax for type uuid' in err or (rc != 0 and first != prior):
+            problems.append({'suite': suite, 'reason': 'RESERVATIONS_OR_REQUIRED_ASSERTIONS_FAIL', 'failing': sorted(bad), 'error': first})
+    return problems

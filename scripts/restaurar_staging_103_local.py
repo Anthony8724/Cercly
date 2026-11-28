@@ -34,7 +34,7 @@ from verificacion_restauracion_local import (STAGING_103_ALLOWED,STAGING_103_PLA
     PREEXISTING_COLUMNS_SQL,projected_fingerprint_sql,added_columns_nonnull_sql,compare_preexisting_data,tables_keeping_columns,
     CLEAN_TRUNCATE_TARGETS_SQL,migration_seed_statements,clean_truncate_sql,extract_harness_setup,
     NEW_FEATURE_SUITES_103,tap_signature,evaluate_before_after,CHANNELS_ON_PREFIX,CHANNEL_DIAGNOSTIC_SUITES,
-    COMMERCIAL_RLS_SQL,evaluate_channel_diagnostic)
+    COMMERCIAL_RLS_SQL,evaluate_channel_diagnostic,proximity_variant,evaluate_option_a)
 IMAGE='public.ecr.aws/supabase/postgres@sha256:0450166354dc9c1d25f0322ac8b580774d4fb0184d2b087f6e4fe9499c66cf53'
 # Suites que dependen de migraciones EXCLUIDAS del lote; no aplican a este estado.
 EXCLUDED_SUITES={'monetizacion_difusion_test.sql':'20261126022222 excluida',
@@ -540,7 +540,12 @@ select coalesce(pg_temp.cercly_owner(),'');""")
    diag_results[suite]=(r.returncode,r.stdout.decode(),r.stderr.decode())
   verify(sql("select radar or geofencing or fcm from cercly_notification_private.proximidad_controles;",db='cercly_limpia').splitlines()[-1]=='f','channels_back_off_after_rollback')
   commercial_rls=json.loads(sql(COMMERCIAL_RLS_SQL,db='cercly_limpia').splitlines()[-1])
-  channel_problems=evaluate_channel_diagnostic(diag_results,suites_before,commercial_rls)
+  variant_text=proximity_variant((ROOT/'supabase'/'tests'/'proximidad_validacion_entrega_test.sql').read_text())
+  rv=subprocess.run(['podman','--remote=false','exec','-i',name,'psql','-X','-At','-h','127.0.0.1','-U','supabase_admin','-d','cercly_limpia','-v','ON_ERROR_STOP=1'],input=variant_text.encode(),capture_output=True,env=env,timeout=300)
+  variant_result=(rv.returncode,rv.stdout.decode(),rv.stderr.decode())
+  print('Variante de proximidad (canales apagados, rollback):',json.dumps({'exit':rv.returncode,'plan_completo':check_tap(variant_result[1]),
+    'not_ok':sorted(int(n) for n in re.findall(r'^not ok (\d+)',variant_result[1],re.M)),'error':next((l.strip() for l in variant_result[2].splitlines() if l.startswith('ERROR:')),'')},ensure_ascii=False),flush=True)
+  channel_problems=evaluate_option_a(diag_results,suites_after,variant_result,commercial_rls)
   summary={s_:{'exit':v[0],'not_ok':sorted(int(n) for n in re.findall(r'^not ok (\d+)',v[1],re.M)),'ok':len(re.findall(r'^ok \d+',v[1],re.M)),
     'error':next((l.strip() for l in v[2].splitlines() if l.startswith('ERROR:')),'')} for s_,v in diag_results.items()}
   print('Diagnóstico con canales encendidos (rollback):',json.dumps(summary,ensure_ascii=False),flush=True)

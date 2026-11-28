@@ -397,6 +397,36 @@ class ChannelDiagnostic(unittest.TestCase):
         self.assertEqual(self.ev(self.results(**{'fcm_promotions_rules_test.sql': (0, '1..2\nok 1 - a\nnot ok 2 - b\n', '')})), ['RESERVATIONS_OR_REQUIRED_ASSERTIONS_FAIL'])
 
 
+class OptionA(unittest.TestCase):
+    def base(self):
+        fcm = ''.join(f'ok {i} - x\n' for i in range(1, 30))
+        geo = ''.join(f'ok {i} - x\n' for i in range(1, 20)) + 'not ok 20 - repeat keeps first status\n' + ''.join(f'ok {i} - x\n' for i in range(21, 22))
+        on = {'monetizacion_planes_test.sql': (0, '1..3\nnot ok 1 - siete\nok 2 - a\nok 3 - b\n', ''),
+              'fcm_promotions_rules_test.sql': (3, fcm, 'ERROR:  Debes aceptar las normas de publicación vigentes antes de aportar contenido.\n'),
+              'geofencing_shared_test.sql': (3, geo, 'ERROR:  Debes aceptar las normas de publicación vigentes antes de aportar contenido.\n')}
+        normal = {'proximidad_validacion_entrega_test.sql': ['fail', [], 'ERROR:  relation "cercly_difusion_privado.configuracion" does not exist']}
+        return on, normal
+
+    def test_variant_pass_allows_only_20(self):
+        from verificacion_restauracion_local import evaluate_option_a
+        on, normal = self.base()
+        rls = [{'table': 't', 'rls': True}]
+        self.assertEqual(evaluate_option_a(on, normal, (0, '1..2\nok 1 - a\nok 2 - b\n', ''), rls), [])
+        self.assertEqual(reasons(evaluate_option_a(on, normal, (3, 'ok 1 - a\nnot ok 2 - b\n', 'ERROR:  x\n'), rls)),
+                         ['RESERVATIONS_OR_REQUIRED_ASSERTIONS_FAIL', 'VARIANT_MUST_PASS_ENTIRELY'])
+        on2 = dict(on, **{'geofencing_shared_test.sql': (3, on['geofencing_shared_test.sql'][1] + 'not ok 22 - y\n', on['geofencing_shared_test.sql'][2])})
+        self.assertEqual(reasons(evaluate_option_a(on2, normal, (0, '1..1\nok 1 - a\n', ''), rls)), ['RESERVATIONS_OR_REQUIRED_ASSERTIONS_FAIL'])
+        self.assertEqual(reasons(evaluate_option_a(on, {}, (0, '1..1\nok 1 - a\n', ''), rls)), ['MUST_FAIL_ONLY_ON_EXCLUDED_SCHEMA'])
+
+    def test_variant_contract(self):
+        from verificacion_restauracion_local import proximity_variant
+        text = (ROOT / 'supabase/tests/proximidad_validacion_entrega_test.sql').read_text()
+        v = proximity_variant(text)
+        self.assertEqual(len(v.splitlines()), len(text.splitlines()))
+        self.assertEqual(sum(a != b for a, b in zip(v.splitlines(), text.splitlines())), 1)
+        with self.assertRaises(ValueError): proximity_variant(text + text)
+
+
 class PlanAgainstRepository(unittest.TestCase):
     def test_closed_plan_reconstructs_from_base(self):
         git = lambda *a: subprocess.run(['git', '-C', str(ROOT), *a], capture_output=True, text=True, check=True).stdout
