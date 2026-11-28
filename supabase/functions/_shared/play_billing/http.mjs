@@ -1,5 +1,7 @@
 import { timingSafeEqual, createHash } from 'node:crypto';
 
+export const modoBillingUsb = 'billing_usb_qa_sin_rtdn';
+
 const json = (datos, status = 200) => Response.json(datos, {
   status, headers: { 'cache-control': 'no-store' },
 });
@@ -36,9 +38,10 @@ export function crearManejadorPlay({
     ? digest(secretoTrabajador) : null;
 
   return async (req) => {
-    if (!['licencia','sintetico'].includes(modo)) return json({ estado: 'deshabilitado' }, 503);
+    if (!['licencia','sintetico',modoBillingUsb].includes(modo)) return json({ estado: 'deshabilitado' }, 503);
     if (req.method !== 'POST') return json({ estado: 'metodo_invalido' }, 405);
     const accion = new URL(req.url).pathname.split('/').at(-1);
+    if (modo === modoBillingUsb && accion === 'rtdn') return json({ estado: 'ruta_invalida' }, 404);
     try {
       if (accion === 'procesar' || accion === 'conciliar') {
         const recibido = req.headers.get('x-cercly-worker') ?? '';
@@ -53,10 +56,11 @@ export function crearManejadorPlay({
       if (!jwt) return json({ estado: 'sin_autorizacion' }, 401);
       if (accion === 'estado') {
         if (!await verificarSesion(jwt)) return json({ estado: 'sin_autorizacion' }, 403);
-        if (modo === 'licencia' && await comprobarPreparacion() !== true) {
+        if ((modo === 'licencia' || modo === modoBillingUsb) && await comprobarPreparacion() !== true) {
           return json({ estado: 'no_disponible' }, 503);
         }
-        return json({ estado: modo });
+        return json(modo === modoBillingUsb
+          ? { estado: modo, google_oficial: false } : { estado: modo });
       }
       let datos;
       try {
@@ -76,6 +80,7 @@ export function crearManejadorPlay({
       const estado = resultado?.estado;
       if (estado === 'sin_autorizacion') return json({ estado }, 403);
       if (estado === 'solicitud_invalida') return json({ estado }, 400);
+      if (estado === 'compra_fuera_del_piloto') return json({ estado }, 422);
       if (estado === 'limite_intencion') return json({ estado }, 409);
       if (['en_cola','espera_sesion','revision','finalizado'].includes(estado)) {
         return json({ estado, solicitud_id: resultado.solicitud_id }, 202);

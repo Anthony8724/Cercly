@@ -102,7 +102,7 @@ test('PostgreSQL local y proveedor Play simulado', async (t) => {
       `select public.monetizacion_play_estado('${f.intencion.intencion_id}');`), /Sin autorización/);
     await assert.rejects(autenticado(otro.usuario,otro.sesion,
       `select public.monetizacion_play_preparar('${f.negocio}','premium','${randomUUID()}');`), /Sin autorización comercial/);
-    assert.equal(await json(`select to_jsonb(count(*) = 5 and bool_and(c.relrowsecurity)
+    assert.equal(await json(`select to_jsonb(count(*) = 7 and bool_and(c.relrowsecurity)
       and bool_and(not has_table_privilege('authenticated',c.oid,'INSERT,SELECT,UPDATE,DELETE'))
       and bool_and(not has_table_privilege('service_role',c.oid,'SELECT')))
       from pg_class c where c.relnamespace = 'cercly_comercial_privado'::regnamespace

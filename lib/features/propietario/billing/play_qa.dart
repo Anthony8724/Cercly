@@ -5,12 +5,14 @@ import 'package:flutter/services.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
 import '../../../config/billing_license_options.dart';
+import '../../../config/billing_usb_options.dart';
 import '../../../config/supabase_options.dart';
 import '../../../shared/solicitud_comercial.dart';
 import '../services/panel_propietario_repository.dart';
 
 bool get billingQaVisible =>
     BillingLicenseOptions.isValid ||
+    BillingUsbOptions.isValid ||
     (kDebugMode &&
         !kIsWeb &&
         defaultTargetPlatform == TargetPlatform.android &&

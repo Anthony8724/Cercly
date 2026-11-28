@@ -4,9 +4,13 @@ import 'dart:async';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:http/http.dart' as http;
 import 'package:supabase_flutter/supabase_flutter.dart';
 
 import 'config/billing_license_options.dart';
+import 'config/billing_usb_options.dart';
+import 'config/billing_usb_http.dart'
+    if (dart.library.io) 'config/billing_usb_http_io.dart';
 import 'config/supabase_options.dart';
 import 'evaluation/cercly_ui_evaluation_app.dart';
 import 'features/auth/screens/auth_gate.dart';
@@ -30,6 +34,16 @@ Future<void> main() async {
   if (BillingLicenseOptions.enabled && !BillingLicenseOptions.isValid) {
     runApp(const ConfiguracionEntornoInvalidaApp());
     return;
+  }
+  http.Client? clienteUsb;
+  if (BillingUsbOptions.enabled) {
+    try {
+      if (!BillingUsbOptions.isValid) throw const FormatException();
+      clienteUsb = billingUsbClient(BillingUsbOptions.certificate);
+    } catch (_) {
+      runApp(const ConfiguracionEntornoInvalidaApp());
+      return;
+    }
   }
   if (((_qaProximidad || _qaBilling) && !_qaAndroidLocal) ||
       (_qaBilling &&
@@ -77,10 +91,12 @@ Future<void> main() async {
   await Supabase.initialize(
     url: SupabaseOptions.url,
     publishableKey: SupabaseOptions.publishableKey,
+    httpClient: clienteUsb,
     authOptions: !kIsWeb && defaultTargetPlatform == TargetPlatform.android
         ? FlutterAuthClientOptions(
             localStorage: SecureSessionStorage(url: SupabaseOptions.url),
-            detectSessionInUri: !BillingLicenseOptions.enabled,
+            detectSessionInUri:
+                !BillingLicenseOptions.enabled && !BillingUsbOptions.enabled,
           )
         : const FlutterAuthClientOptions(),
   );
@@ -148,6 +164,7 @@ class _CerclyAppState extends State<CerclyApp> {
           home: const AuthRecoveryHost(
             child:
                 BillingLicenseOptions.enabled ||
+                    BillingUsbOptions.enabled ||
                     (_qaAndroidLocal && !_qaProximidad)
                 ? AuthGate()
                 : MonitorProximidadApp(
@@ -173,7 +190,9 @@ class ConfiguracionEntornoInvalidaApp extends StatelessWidget {
           child: Padding(
             padding: EdgeInsets.all(24),
             child: Text(
-              BillingLicenseOptions.enabled
+              BillingUsbOptions.enabled
+                  ? 'Esta compilación requiere el laboratorio HTTPS por USB.'
+                  : BillingLicenseOptions.enabled
                   ? 'Esta compilación requiere el proyecto de licencia de Cercly.'
                   : 'Esta compilación requiere la configuración de su entorno.',
               textAlign: TextAlign.center,

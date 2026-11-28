@@ -17,6 +17,12 @@ LICENCIA = {
     "SUPABASE_URL": f"https://{REF}.supabase.co",
     "SUPABASE_PUBLISHABLE_KEY": "sb_publishable_sintetica",
 }
+USB = {
+    "CERCLY_ANDROID_BILLING_USB_QA": "true",
+    "CERCLY_BILLING_USB_CA_DER_BASE64": "A" * 600,
+    "SUPABASE_URL": "https://127.0.0.1:9443",
+    "SUPABASE_PUBLISHABLE_KEY": "sb_publishable_sintetica",
+}
 LOCAL = {
     "CERCLY_ANDROID_LOCAL_QA": "true",
     "CERCLY_ANDROID_BILLING_QA": "true",
@@ -54,11 +60,11 @@ def verificar_manifiesto(xml, perfil):
     )
     paquete = "com.cercly.cercly.localqa" if perfil == "local" else "com.cercly.cercly"
     assert manifiesto.get("package") == paquete
-    if perfil.startswith("licencia-"):
+    if perfil.startswith("licencia-") or perfil == "usb-debug":
         assert manifiesto.get(ANDROID + "versionCode") == "29"
         assert aplicacion.get(ANDROID + "usesCleartextTraffic") == "false"
         assert aplicacion.get(ANDROID + "allowBackup") == "false"
-        assert "com.cercly.cercly.billingqa" in xml
+        assert ("com.cercly.cercly.billingusbqa" if perfil == "usb-debug" else "com.cercly.cercly.billingqa") in xml
         assert "android.permission.ACCESS_BACKGROUND_LOCATION" not in permisos
         for nombre in ("ProductionGeofenceReceiver", "ProductionGeofenceRestoreReceiver"):
             receptor = next(
@@ -109,8 +115,18 @@ def main():
          tipo="debug")
     caso("licencia-release", LICENCIA | {"CERCLY_ANDROID_BILLING_LICENSE_RELEASE": "true"},
          [":app:metadataDeLicencia"], tipo="release")
+    caso("usb-debug", USB, fusion_debug + [":app:testDebugUnitTest", "--rerun"], tipo="debug")
     caso("local", LOCAL, fusion_debug, tipo="debug")
     caso("normal", {}, fusion_debug, tipo="debug")
+    usb_invalido = "Billing USB QA requiere su origen HTTPS local"
+    caso("usb-staging", USB | {"SUPABASE_URL": "https://dlajxviqhkdcqnmczhvr.supabase.co"},
+         [":app:tasks"], rechazo=usb_invalido)
+    caso("usb-http", USB | {"SUPABASE_URL": "http://127.0.0.1:9443"},
+         [":app:tasks"], rechazo=usb_invalido)
+    caso("usb-sin-ca", USB | {"CERCLY_BILLING_USB_CA_DER_BASE64": ""},
+         [":app:tasks"], rechazo=usb_invalido)
+    caso("usb-mezclado", USB | {"CERCLY_ANDROID_LOCAL_QA": "true"},
+         [":app:tasks"], rechazo=usb_invalido)
     entorno = "Billing de licencia requiere un proyecto Supabase dedicado"
     tareas = [":app:tasks"]
     for ref, nombre in (("aimubazregckmjchnszf", "produccion"), ("dlajxviqhkdcqnmczhvr", "staging")):

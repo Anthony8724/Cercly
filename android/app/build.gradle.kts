@@ -20,7 +20,8 @@ val isLocalProximityQa = "CERCLY_ANDROID_PROXIMITY_QA=true" in firebaseBuildDefi
 val isLocalBillingQa = "CERCLY_ANDROID_BILLING_QA=true" in firebaseBuildDefines
 val isBillingLicenseQa = "CERCLY_ANDROID_BILLING_LICENSE_QA=true" in firebaseBuildDefines
 val isBillingLicenseRelease = "CERCLY_ANDROID_BILLING_LICENSE_RELEASE=true" in firebaseBuildDefines
-val hasBillingQa = isLocalBillingQa || isBillingLicenseQa
+val isBillingUsbQa = "CERCLY_ANDROID_BILLING_USB_QA=true" in firebaseBuildDefines
+val hasBillingQa = isLocalBillingQa || isBillingLicenseQa || isBillingUsbQa
 if (isLocalBillingQa && (!isLocalAndroidQa || isLocalProximityQa ||
         "CERCLY_OWNER_LOCAL_SIMULATION=true" in firebaseBuildDefines ||
         "CERCLY_DIFUSION_PATROCINADA=true" in firebaseBuildDefines)) {
@@ -32,7 +33,7 @@ if (isLocalProximityQa && !isLocalAndroidQa) {
 
 // Firebase is configured only for registered Production/Staging application IDs.
 // UI Evaluation and Demo deliberately remain Firebase-free.
-if (!firebaseUiEvaluation && !firebaseDemoRelease && !isLocalAndroidQa && !isBillingLicenseQa) {
+if (!firebaseUiEvaluation && !firebaseDemoRelease && !isLocalAndroidQa && !isBillingLicenseQa && !isBillingUsbQa) {
     apply(plugin = "com.google.gms.google-services")
 }
 
@@ -84,6 +85,23 @@ android {
     val configuredPublishableKey = dartDefineEntries
         .firstOrNull { it.startsWith("SUPABASE_PUBLISHABLE_KEY=") }
         ?.substringAfter("=")
+
+    if (isBillingUsbQa) {
+        val claves = dartDefineEntries.map { it.substringBefore("=") }
+        val ca = dartDefineEntries.singleOrNull { it.startsWith("CERCLY_BILLING_USB_CA_DER_BASE64=") }
+            ?.substringAfter("=").orEmpty()
+        if (isLocalAndroidQa || isLocalBillingQa || isLocalProximityQa || isBillingLicenseQa ||
+            isBillingLicenseRelease || isCerclyStaging || isUiEvaluation || isDemoRelease ||
+            isPrivateProximity || "CERCLY_OWNER_LOCAL_SIMULATION=true" in dartDefineEntries ||
+            "CERCLY_DIFUSION_PATROCINADA=true" in dartDefineEntries ||
+            claves.size != claves.toSet().size || configuredSupabaseUrl != "https://127.0.0.1:9443" ||
+            configuredPublishableKey?.matches(Regex("sb_publishable_[A-Za-z0-9_-]+")) != true ||
+            !ca.matches(Regex("[A-Za-z0-9+/]{200,8192}={0,2}"))
+        ) {
+            throw GradleException("Billing USB QA requiere su origen HTTPS local, una CA de ensayo y configuración exclusiva.")
+        }
+        sourceSets.getByName("debug").manifest.srcFile("src/billingLicenseQa/AndroidManifest.xml")
+    }
 
     if (isBillingLicenseRelease && !isBillingLicenseQa) {
         throw GradleException("La variante release de licencia requiere el perfil Billing de licencia.")
@@ -176,6 +194,7 @@ android {
     defaultConfig {
         buildConfigField("boolean", "PROXIMITY_LOCAL_QA", isLocalProximityQa.toString())
         buildConfigField("boolean", "BILLING_LICENSE_QA", isBillingLicenseQa.toString())
+        buildConfigField("boolean", "BILLING_USB_QA", isBillingUsbQa.toString())
         buildConfigField("String", "PROXIMITY_URL", if (isLocalProximityQa) configuredSupabaseUrl!!.asBuildConfigString() else "\"\"")
         buildConfigField("String", "PROXIMITY_KEY", if (isLocalProximityQa) configuredPublishableKey!!.asBuildConfigString() else "\"\"")
     }
@@ -214,6 +233,11 @@ android {
             applicationIdSuffix = ".localqa"
             manifestPlaceholders["appLabel"] = "Cercly QA local"
             manifestPlaceholders["authCallbackScheme"] = "com.cercly.cercly.localqa"
+        }
+    } else if (isBillingUsbQa) {
+        defaultConfig {
+            manifestPlaceholders["appLabel"] = "Cercly · Billing USB QA"
+            manifestPlaceholders["authCallbackScheme"] = "com.cercly.cercly.billingusbqa"
         }
     } else if (isBillingLicenseQa) {
         defaultConfig {
@@ -290,7 +314,7 @@ android {
 
 androidComponents {
     beforeVariants(selector().all()) { variante ->
-        if (isLocalAndroidQa && variante.buildType != "debug") {
+        if ((isLocalAndroidQa || isBillingUsbQa) && variante.buildType != "debug") {
             variante.enable = false
         }
         if (isBillingLicenseQa && variante.buildType != (if (isBillingLicenseRelease) "release" else "debug")) {

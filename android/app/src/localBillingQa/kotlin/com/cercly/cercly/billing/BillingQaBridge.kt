@@ -19,6 +19,7 @@ import io.flutter.plugin.common.MethodChannel
 internal class BillingQaBridge {
     private companion object {
         const val CONEXION_OFICIAL_APROBADA = false
+        const val CONEXION_USB_APROBADA = false
         const val PAQUETE = "com.cercly.cercly"
         const val OPCION_LICENCIA = "cercly-licencia"
         val PRODUCTOS = setOf("cercly_impulso_8d", "cercly_estandar_30d", "cercly_premium_30d")
@@ -33,8 +34,9 @@ internal class BillingQaBridge {
     private var sink: EventChannel.EventSink? = null
 
     fun connect(activity: Activity, messenger: BinaryMessenger) {
-        val autorizado = CONEXION_OFICIAL_APROBADA && BuildConfig.BILLING_LICENSE_QA &&
-            activity.packageName == PAQUETE
+        val autorizado = activity.packageName == PAQUETE &&
+            ((BuildConfig.BILLING_LICENSE_QA && CONEXION_OFICIAL_APROBADA) ||
+                (BuildConfig.BILLING_USB_QA && CONEXION_USB_APROBADA))
         eventos = EventChannel(messenger, "cercly/billing/eventos").also {
             it.setStreamHandler(object : EventChannel.StreamHandler {
                 override fun onListen(arguments: Any?, stream: EventChannel.EventSink) { sink = stream }

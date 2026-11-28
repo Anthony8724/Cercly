@@ -110,12 +110,19 @@ async function conPlazo(operacion, plazoMs) {
  * db invoca únicamente funciones del esquema privado con parámetros enlazados.
  */
 export function crearServicioComprasPlay({
-  play, db, claveCustodia, verificarSesion, verificarPubSub, suscripcion, plazoMs = 5000,
+  play, db, claveCustodia, verificarSesion, verificarPubSub, suscripcion, plazoMs = 5000, pilotoUsb,
 }) {
   if (!Number.isSafeInteger(plazoMs) || plazoMs < 1 || plazoMs > 10000) {
     throw new Error('Plazo de proveedor fuera de rango');
   }
   const custodia = custodiarTokens(claveCustodia);
+  if (pilotoUsb !== undefined && !uuid.test(pilotoUsb)) throw new Error('Tester USB inválido');
+
+  function interpretarUsb(respuesta) {
+    return respuesta?.compra?.testPurchaseContext?.fopType === 'TEST' &&
+      respuesta.compra.productLineItem?.[0]?.productOfferDetails?.purchaseOptionId === 'cercly-licencia'
+      ? interpretar(respuesta) : null;
+  }
 
   return {
     async recibirCompra(credencial, entrada) {
@@ -129,12 +136,24 @@ export function crearServicioComprasPlay({
         return { estado: 'sin_autorizacion' };
       }
       if (!uuid.test(entrada?.intencion ?? '') || !tokenValido(entrada?.token)) return { estado: 'solicitud_invalida' };
+      let contexto = [];
+      if (pilotoUsb !== undefined) {
+        if (sesion.usuario !== pilotoUsb) return { estado: 'sin_autorizacion' };
+        try {
+          const observacion = interpretarUsb(await conPlazo(
+            signal => play.obtener({ paquete, token: entrada.token, signal }), plazoMs));
+          if (!observacion) return { estado: 'compra_fuera_del_piloto' };
+          contexto = [observacion.cuenta, observacion.contexto, observacion.producto];
+        } catch {
+          return { estado: 'proveedor_no_disponible' };
+        }
+      }
       const { digest, sobre } = custodia.sellar(entrada.token);
-      return db.recibirCliente(entrada.intencion, sesion.usuario, sesion.sesion, digest, sobre);
+      return db.recibirCliente(entrada.intencion, sesion.usuario, sesion.sesion, digest, sobre, ...contexto);
     },
 
     async recibirRTDN(credencial, entrega) {
-      if (typeof suscripcion !== 'string' || !suscripcion) return 'sin_autorizacion';
+      if (pilotoUsb !== undefined || typeof suscripcion !== 'string' || !suscripcion) return 'sin_autorizacion';
       try {
         if (await verificarPubSub(credencial) !== true) return 'sin_autorizacion';
       } catch {
@@ -166,7 +185,7 @@ export function crearServicioComprasPlay({
       if (respuesta?.tipo === 'no_encontrada') {
         return db.cerrar(id, lease, 'compra_por_confirmar', 'error_temporal');
       }
-      const observacion = interpretar(respuesta);
+      const observacion = pilotoUsb === undefined ? interpretar(respuesta) : interpretarUsb(respuesta);
       if (!observacion) {
         return db.cerrar(id, lease, 'respuesta_no_admitida', 'revision');
       }
@@ -185,6 +204,9 @@ export function crearServicioComprasPlay({
     async reconciliarAnulaciones() {
       let pagina;
       let procesadas = 0;
+      let ignoradas = 0;
+      const resultado = estado => pilotoUsb === undefined
+        ? { estado, procesadas } : { estado, procesadas, ignoradas };
       const vistas = new Set();
       // Sin checkpoint adelantado. Repetir el barrido de la ventana oficial es seguro.
       for (let numero = 0; numero < 100; numero += 1) {
@@ -192,30 +214,33 @@ export function crearServicioComprasPlay({
         try {
           respuesta = await conPlazo((signal) => play.listarAnuladas({ paquete, pagina, signal }), plazoMs);
         } catch {
-          return { estado: 'proveedor_no_disponible', procesadas };
+          return resultado('proveedor_no_disponible');
         }
         if (!respuesta || typeof respuesta !== 'object' || Array.isArray(respuesta)
           || (respuesta.voidedPurchases !== undefined && !Array.isArray(respuesta.voidedPurchases))) {
-          return { estado: 'respuesta_no_admitida', procesadas };
+          return resultado('respuesta_no_admitida');
         }
         for (const anulada of respuesta?.voidedPurchases ?? []) {
           // Se vende una unidad. Una cantidad anulada de uno cubre la compra completa.
           if (!tokenValido(anulada?.purchaseToken)
             || (anulada.voidedQuantity !== undefined && anulada.voidedQuantity !== 1)) {
-            return { estado: 'respuesta_no_admitida', procesadas };
+            if (pilotoUsb === undefined) return resultado('respuesta_no_admitida');
+            ignoradas += 1;
+            continue;
           }
-          await db.registrarAnulacion(huella(anulada.purchaseToken));
-          procesadas += 1;
+          const estado = await db.registrarAnulacion(huella(anulada.purchaseToken));
+          if (pilotoUsb !== undefined && estado === 'ignorada_fuera_del_piloto') ignoradas += 1;
+          else procesadas += 1;
         }
         const siguiente = respuesta?.tokenPagination?.nextPageToken;
-        if (siguiente === undefined) return { estado: 'completada', procesadas };
+        if (siguiente === undefined) return resultado('completada');
         if (typeof siguiente !== 'string' || !siguiente || vistas.has(siguiente)) {
-          return { estado: 'paginacion_invalida', procesadas };
+          return resultado('paginacion_invalida');
         }
         vistas.add(siguiente);
         pagina = siguiente;
       }
-      return { estado: 'limite_paginas', procesadas };
+      return resultado('limite_paginas');
     },
   };
 }
