@@ -5,6 +5,7 @@ import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
+import '../../../config/billing_functional_options.dart';
 import '../../explorar/models/ubicacion_usuario.dart';
 import '../../explorar/services/ubicacion_service.dart';
 import '../../promociones/models/promocion_destacada_model.dart';
@@ -50,7 +51,9 @@ class MonitorProximidadController extends ChangeNotifier {
            ),
        _proximidad =
            proximidad ??
-           (promocionesService == null ? ProximidadValidadaService() : null),
+           (promocionesService == null && !BillingFunctionalOptions.enabled
+               ? ProximidadValidadaService()
+               : null),
        _control = control ?? ControlNotificacionesPromocion(),
        _historial =
            historial ??

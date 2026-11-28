@@ -6,6 +6,7 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 import '../../notificaciones/services/historial_notificaciones_promocion.dart';
 import '../../notificaciones/services/notificacion_local_service.dart';
 import '../../notificaciones/services/preferencias_alertas_proximidad.dart';
+import '../../../config/billing_functional_options.dart';
 import '../../notificaciones/push/fcm_push_service.dart';
 import '../../preferencias/services/preferencias_usuario_service.dart';
 
@@ -46,7 +47,7 @@ class AccountDeletionService {
         try {
           if (retirePromotionalPush case final retire?) {
             await retire();
-          } else {
+          } else if (!BillingFunctionalOptions.enabled) {
             await FcmPushService(client: _client).retireAfterAccountDeletion();
           }
         } catch (_) {

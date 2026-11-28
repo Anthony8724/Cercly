@@ -8,6 +8,8 @@ import '../../establecimientos/models/establecimiento_publico_model.dart';
 import '../../establecimientos/services/establecimiento_publico_service.dart';
 import '../../explorar/screens/detalle_establecimiento_screen.dart';
 import '../services/preferencias_alertas_proximidad.dart';
+import '../../../config/billing_functional_options.dart';
+import '../../promociones/services/promocion_publica_service.dart';
 import '../services/proximidad_validada_service.dart';
 import '../controllers/monitor_proximidad_controller.dart';
 import '../services/production_geofencing_service.dart';
@@ -67,14 +69,15 @@ class _MonitorProximidadAppState extends State<MonitorProximidadApp>
         unawaited(_synchronizeGeofenceAccount(state.session));
       }
     });
-    try {
-      _pushService.observeAuthentication(
-        openPromotion: _abrirPromocionPush,
-        showForegroundMessage: _mostrarPushEnPrimerPlano,
-      );
-    } catch (_) {
-      // The push service remains dormant until Supabase has an authenticated
-      // client and the user explicitly enables promotional push.
+    if (!BillingFunctionalOptions.enabled) {
+      try {
+        _pushService.observeAuthentication(
+          openPromotion: _abrirPromocionPush,
+          showForegroundMessage: _mostrarPushEnPrimerPlano,
+        );
+      } catch (_) {
+        // El servicio permanece inactivo hasta verificar sesión y consentimiento.
+      }
     }
     unawaited(_start());
     if (ProductionGeofencingService.enabledBuild) {
@@ -227,7 +230,10 @@ class _MonitorProximidadAppState extends State<MonitorProximidadApp>
     final clave = '$sesion|$promocion';
     if (!vigente() || !_abriendo.add(clave)) return;
     try {
-      if (!await _proximidad.puedeAbrir(promocion, negocio)) {
+      final autorizada = BillingFunctionalOptions.enabled
+          ? await _promocionAlphaVigente(promocion, negocio)
+          : await _proximidad.puedeAbrir(promocion, negocio);
+      if (!autorizada) {
         if (mounted && vigente()) {
           ScaffoldMessenger.of(context).showSnackBar(
             const SnackBar(
@@ -249,6 +255,14 @@ class _MonitorProximidadAppState extends State<MonitorProximidadApp>
     } finally {
       _abriendo.remove(clave);
     }
+  }
+
+  Future<bool> _promocionAlphaVigente(String id, String negocio) async {
+    final oferta = await PromocionPublicaService().obtenerPorId(id);
+    return oferta != null &&
+        oferta.establecimientoId == negocio &&
+        oferta.activa &&
+        oferta.estaVigenteEn(DateTime.now());
   }
 
   void _mostrarPushEnPrimerPlano(FcmPromotionMessage mensaje) {
@@ -288,7 +302,9 @@ class _MonitorProximidadAppState extends State<MonitorProximidadApp>
   Future<void> _reanudarServicios() async {
     unawaited(PreferenciasAlertasProximidadLocal().sincronizarBajaPendiente());
     try {
-      await _pushService.reconcileAfterResume();
+      if (!BillingFunctionalOptions.enabled) {
+        await _pushService.reconcileAfterResume();
+      }
     } catch (_) {
       // Push registration must not keep the foreground Radar paused.
     }

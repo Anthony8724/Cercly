@@ -5,6 +5,7 @@ import 'package:flutter/services.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
+import '../../../config/billing_functional_options.dart';
 import '../models/configuracion_alertas_proximidad.dart';
 import 'production_geofencing_service.dart';
 import 'proximidad_validada_service.dart';
@@ -24,7 +25,7 @@ class ErrorSincronizacionAlertasProximidad implements Exception {
 class PreferenciasAlertasProximidadLocal
     implements PreferenciasAlertasProximidadRepository {
   PreferenciasAlertasProximidadLocal({String? Function()? usuarioId})
-    : _sincronizar = usuarioId == null,
+    : _sincronizar = usuarioId == null && !BillingFunctionalOptions.enabled,
       _usuarioId = usuarioId ?? _usuarioActual;
 
   static const _claveConfiguracion = 'cercly.alertas_proximidad.config.v2';

@@ -3,6 +3,7 @@
 
 import argparse
 import base64
+import re
 from pathlib import Path
 import subprocess
 import xml.etree.ElementTree as ET
@@ -21,6 +22,14 @@ RECONOCIMIENTO = {
     "FLUTTER_FRAMEWORK_REVISION": "6a19cca564",
     "FLUTTER_ENGINE_REVISION": "af7e796e16",
     "FLUTTER_DART_VERSION": "3.13.4",
+}
+FUNCIONAL = {
+    **{k: v for k, v in RECONOCIMIENTO.items() if k.startswith("FLUTTER_")},
+    "CERCLY_ANDROID_BILLING_FUNCTIONAL": "true",
+    "SUPABASE_URL": "https://aimubazregckmjchnszf.supabase.co",
+    "SUPABASE_PUBLISHABLE_KEY": "sb_publishable_sintetica",
+    "FLUTTER_BUILD_NAME": "1.0.3",
+    "FLUTTER_BUILD_NUMBER": "30",
 }
 LICENCIA = {
     "CERCLY_ANDROID_BILLING_LICENSE_QA": "true",
@@ -56,6 +65,16 @@ gradle.beforeProject { proyecto ->
     proyecto.tasks.register('metadataDeLicencia') {
         dependsOn('processReleaseMainManifest')
     }
+    proyecto.tasks.register('pruebasBillingFuncional') {
+        dependsOn('processReleaseMainManifest', 'minifyReleaseWithR8')
+        doLast {
+            def billing = proyecto.configurations.releaseRuntimeClasspath.incoming.resolutionResult.allComponents.find {
+                it.moduleVersion?.group == 'com.android.billingclient' && it.moduleVersion?.name == 'billing'
+            }
+            assert billing?.moduleVersion?.version == '9.1.0'
+            println 'Billing SDK resuelto: ' + billing.moduleVersion
+        }
+    }
     proyecto.tasks.register('pruebasReconocimiento') {
         dependsOn('processReleaseMainManifest', 'testReleaseUnitTest', 'minifyReleaseWithR8')
         doLast {
@@ -84,6 +103,23 @@ def verificar_manifiesto(xml, perfil):
     )
     paquete = "com.cercly.cercly.localqa" if perfil == "local" else "com.cercly.cercly"
     assert manifiesto.get("package") == paquete
+    if perfil == "funcional":
+        assert manifiesto.get(ANDROID + "versionCode") == "30"
+        assert manifiesto.get(ANDROID + "versionName") == "1.0.3"
+        assert aplicacion.get(ANDROID + "debuggable", "false") == "false"
+        assert aplicacion.get(ANDROID + "usesCleartextTraffic") == "false"
+        assert aplicacion.get(ANDROID + "allowBackup") == "false"
+        assert "android.permission.INTERNET" in permisos
+        assert "android.permission.ACCESS_BACKGROUND_LOCATION" not in permisos
+        actividad = next(x for x in aplicacion.findall("activity")
+                         if x.get(ANDROID + "name").endswith(".MainActivity"))
+        assert any(x.get(ANDROID + "scheme") == "com.cercly.cercly" and
+                   x.get(ANDROID + "host") == "auth-callback"
+                   for x in actividad.findall("intent-filter/data"))
+        assert all(r.get(ANDROID + "enabled") == "false" for r in aplicacion.findall("receiver")
+                   if ".proximity.ProductionGeofence" in r.get(ANDROID + "name", ""))
+        assert not any(nombre in xml for nombre in ("FirebaseInitProvider", "FirebaseMessagingReceiver",
+            "FirebaseInstanceIdReceiver", "FirebaseMessagingService", "BillingRecognitionActivity"))
     if perfil == "reconocimiento":
         verificar_manifiesto_reconocimiento(manifiesto)
     if perfil.startswith("licencia-") or perfil == "usb-debug":
@@ -107,6 +143,7 @@ def verificar_manifiesto(xml, perfil):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("evidencia", type=Path, help="directorio nuevo para manifiestos y logs")
+    parser.add_argument("--solo-funcional", action="store_true", help="pruebas del candidato 1.0.3")
     args = parser.parse_args()
     evidencia = args.evidencia.resolve()
     evidencia.mkdir()
@@ -139,6 +176,50 @@ def main():
             (evidencia / f"{nombre}.xml").write_text(xml, encoding="utf-8")
             verificar_manifiesto(xml, nombre)
         print("PASS", nombre, flush=True)
+
+    def funcional(nombre, parametros=FUNCIONAL, tareas=(":app:tasks",), **opciones):
+        version = opciones.pop("version", 30)
+        target = opciones.pop("target", "lib/main.dart")
+        caso(nombre, parametros, tareas, version=version, version_name="1.0.3", target=target, **opciones)
+
+    funcional("funcional", tareas=(":app:pruebasBillingFuncional",), tipo="release")
+    assert "Billing SDK resuelto: com.android.billingclient:billing:9.1.0" in (
+        evidencia / "funcional.log").read_text()
+    dex = [p.read_bytes() for p in (RAIZ / "build/app/intermediates/dex/release/minifyReleaseWithR8").glob("**/*.dex")]
+    assert any(b"Lcom/android/billingclient/api/BillingClient;" in x for x in dex)
+    assert any(b"Lcom/cercly/cercly/MainActivity;" in x for x in dex)
+    assert all(b"cercly/billing/qa" not in x and b"cercly/billing/eventos" not in x for x in dex)
+    aot_funcional = list((RAIZ / "build/app/intermediates/flutter/release").glob("*/app.so"))
+    assert aot_funcional, "No se produjo Flutter AOT para el candidato funcional"
+    for archivo in aot_funcional:
+        binario = archivo.read_bytes()
+        assert b"https://aimubazregckmjchnszf.supabase.co" in binario
+        assert not re.search(rb"sb_secret_[A-Za-z0-9_-]{16,}", binario)
+        for valor in (b"androidpublisher.googleapis.com", b"monetizacion_play_preparar",
+                      b"difusion_solicitar", b"patrocinio_catalogo", b"proximidad_configurar_radar"):
+            assert valor not in binario, (archivo, valor)
+    print("PASS funcional-binarios", flush=True)
+    bloqueo = "Billing funcional requiere solo la configuración pública de Alpha"
+    for nombre, clave, valor in (
+        ("staging", "SUPABASE_URL", "https://dlajxviqhkdcqnmczhvr.supabase.co"),
+        ("http", "SUPABASE_URL", "http://aimubazregckmjchnszf.supabase.co"),
+        ("servidor", "SUPABASE_SERVICE_ROLE_KEY", "sintetica"),
+        ("licencia", "CERCLY_ANDROID_BILLING_LICENSE_QA", "true"),
+        ("reconocimiento", "CERCLY_ANDROID_BILLING_RECOGNITION", "true"),
+        ("usb", "CERCLY_ANDROID_BILLING_USB_QA", "true"),
+        ("publicidad", "CERCLY_DIFUSION_PATROCINADA", "true"),
+        ("geofencing", "CERCLY_PRIVATE_PROXIMITY", "true"),
+        ("ruta-clave", "ORS_API_KEY", "sintetica"),
+    ):
+        funcional(f"funcional-{nombre}", FUNCIONAL | {clave: valor}, rechazo=bloqueo)
+    funcional("funcional-version", version=29, rechazo="requiere la versión provisional 1.0.3 (30)")
+    funcional("funcional-otro-target", target="lib/billing_recognition.dart", rechazo="requiere --target=lib/main.dart")
+    funcional("funcional-debug", tareas=(":app:processDebugMainManifest",), rechazo="processDebugMainManifest' not found")
+    if not (RAIZ / "android/key.properties").is_file():
+        funcional("funcional-sin-firma", tareas=(":app:verificarFirmaBillingFuncional",),
+                  rechazo="requiere el certificado de carga Cercly Upload autorizado")
+    if args.solo_funcional:
+        return
 
     target = "lib/billing_recognition.dart"
     caso("reconocimiento", RECONOCIMIENTO, [":app:pruebasReconocimiento"], tipo="release", target=target)

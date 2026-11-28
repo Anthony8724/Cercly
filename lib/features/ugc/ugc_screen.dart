@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 
+import '../../config/billing_functional_options.dart';
 import '../difusion/difusion_panel.dart';
 import '../difusion/difusion_service.dart';
 import '../promociones/widgets/patrocinios_admin.dart';
@@ -88,7 +89,8 @@ class _UgcScreenState extends State<UgcScreen> {
                   },
             child: const Text('Leer normas de publicación'),
           ),
-        if (widget.administracion) const PatrociniosAdmin(),
+        if (widget.administracion && !BillingFunctionalOptions.enabled)
+          const PatrociniosAdmin(),
         if (widget.administracion && difusionPatrocinadaVisible)
           const DifusionModeracion(),
         if (widget.administracion)

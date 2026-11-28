@@ -7,6 +7,8 @@ import 'package:flutter/material.dart';
 import 'package:http/http.dart' as http;
 import 'package:supabase_flutter/supabase_flutter.dart';
 
+import 'config/alpha_supabase_client.dart';
+import 'config/billing_functional_options.dart';
 import 'config/billing_license_options.dart';
 import 'config/billing_usb_options.dart';
 import 'config/billing_usb_http.dart'
@@ -31,7 +33,8 @@ Future<void> main() async {
   const uiEvaluation = bool.fromEnvironment('CERCLY_UI_EVALUATION');
   const demoRelease = bool.fromEnvironment('CERCLY_DEMO_RELEASE');
   const staging = bool.fromEnvironment('CERCLY_STAGING');
-  if (BillingLicenseOptions.enabled && !BillingLicenseOptions.isValid) {
+  if ((BillingLicenseOptions.enabled && !BillingLicenseOptions.isValid) ||
+      (BillingFunctionalOptions.enabled && !BillingFunctionalOptions.isValid)) {
     runApp(const ConfiguracionEntornoInvalidaApp());
     return;
   }
@@ -91,7 +94,9 @@ Future<void> main() async {
   await Supabase.initialize(
     url: SupabaseOptions.url,
     publishableKey: SupabaseOptions.publishableKey,
-    httpClient: clienteUsb,
+    httpClient: BillingFunctionalOptions.enabled
+        ? AlphaSupabaseClient()
+        : clienteUsb,
     authOptions: !kIsWeb && defaultTargetPlatform == TargetPlatform.android
         ? FlutterAuthClientOptions(
             localStorage: SecureSessionStorage(url: SupabaseOptions.url),

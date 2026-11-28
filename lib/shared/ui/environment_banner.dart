@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 
+import '../../config/billing_functional_options.dart';
 import '../../config/billing_license_options.dart';
 import '../../config/billing_usb_options.dart';
 
@@ -13,12 +14,15 @@ class EnvironmentBanner extends StatelessWidget {
   Widget build(BuildContext context) {
     final showStaging = staging ?? const bool.fromEnvironment('CERCLY_STAGING');
     if (!showStaging &&
+        !BillingFunctionalOptions.enabled &&
         !BillingLicenseOptions.enabled &&
         !BillingUsbOptions.enabled) {
       return child;
     }
     return Banner(
-      message: BillingUsbOptions.enabled
+      message: BillingFunctionalOptions.enabled
+          ? 'PRUEBA INTERNA'
+          : BillingUsbOptions.enabled
           ? 'BILLING USB QA'
           : BillingLicenseOptions.enabled
           ? 'LICENCIA QA'

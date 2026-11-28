@@ -4,10 +4,12 @@ import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
+import '../../../config/billing_functional_options.dart';
 import '../../../shared/ui/cercly_ui.dart';
 import '../../../sky/sky_logo.dart';
 
 import '../../administracion/screens/panel_administrador_screen.dart';
+import '../../establecimientos/screens/panel_establecimiento_screen.dart';
 import '../../propietario/screens/panel_propietario_screen.dart';
 import '../../explorar/controllers/explorar_controller.dart';
 import '../../explorar/screens/navegacion_principal_screen.dart';
@@ -243,7 +245,7 @@ class _AuthGateState extends State<AuthGate> {
       return const PanelAdministradorScreen();
     }
 
-    if (destino == DestinoCuenta.negocio) {
+    if (destino == DestinoCuenta.negocio && !BillingFunctionalOptions.enabled) {
       return PanelPropietarioScreen.autenticado(usuarioId: usuarioId!);
     }
 
@@ -266,13 +268,18 @@ class _AuthGateState extends State<AuthGate> {
         iconoSeleccionado = Icons.person;
         break;
       case DestinoCuenta.negocio:
+        terceraOpcionBuilder = (_) => const PanelEstablecimientoScreen();
+        etiqueta = 'Mi negocio';
+        icono = Icons.storefront_outlined;
+        iconoSeleccionado = Icons.storefront;
+        break;
       case DestinoCuenta.administrador:
         throw StateError('Este modo utiliza su propia navegación.');
     }
 
     return NavegacionPrincipalScreen(
       terceraOpcionBuilder: terceraOpcionBuilder,
-      patrocinioRemoto: true,
+      patrocinioRemoto: !BillingFunctionalOptions.enabled,
       terceraOpcionLabel: etiqueta,
       terceraOpcionIcon: icono,
       terceraOpcionSelectedIcon: iconoSeleccionado,
