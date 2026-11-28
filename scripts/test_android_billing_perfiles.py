@@ -6,10 +6,22 @@ import base64
 from pathlib import Path
 import subprocess
 import xml.etree.ElementTree as ET
+from zipfile import ZipFile
+
+from qa.validar_aab_recognition import verificar_contenido, verificar_manifiesto_reconocimiento
 
 RAIZ = Path(__file__).resolve().parents[1]
 ANDROID = "{http://schemas.android.com/apk/res/android}"
 REF = "abcdefghijklmnopqrst"
+RECONOCIMIENTO = {
+    "CERCLY_ANDROID_BILLING_RECOGNITION": "true",
+    "FLUTTER_VERSION": "3.47.5",
+    "FLUTTER_CHANNEL": "stable",
+    "FLUTTER_GIT_URL": "https://github.com/flutter/flutter.git",
+    "FLUTTER_FRAMEWORK_REVISION": "6a19cca564",
+    "FLUTTER_ENGINE_REVISION": "af7e796e16",
+    "FLUTTER_DART_VERSION": "3.13.4",
+}
 LICENCIA = {
     "CERCLY_ANDROID_BILLING_LICENSE_QA": "true",
     "CERCLY_ANDROID_BILLING_LICENSE_PROJECT_REF": REF,
@@ -38,9 +50,21 @@ gradle.beforeProject { proyecto ->
     proyecto.plugins.withId('dev.flutter.flutter-gradle-plugin') {
         proyecto.extensions.getByName('flutter').flutterVersionCode =
             proyecto.findProperty('cerclyVersionPrueba')
+        proyecto.extensions.getByName('flutter').flutterVersionName =
+            proyecto.findProperty('cerclyNombrePrueba')
     }
     proyecto.tasks.register('metadataDeLicencia') {
         dependsOn('processReleaseMainManifest')
+    }
+    proyecto.tasks.register('pruebasReconocimiento') {
+        dependsOn('processReleaseMainManifest', 'testReleaseUnitTest', 'minifyReleaseWithR8')
+        doLast {
+            def billing = proyecto.configurations.releaseRuntimeClasspath.incoming.resolutionResult.allComponents.find {
+                it.moduleVersion?.group == 'com.android.billingclient' && it.moduleVersion?.name == 'billing'
+            }
+            assert billing?.moduleVersion?.version == '9.1.0'
+            println 'Billing SDK resuelto: ' + billing.moduleVersion
+        }
     }
 }
 """
@@ -60,6 +84,8 @@ def verificar_manifiesto(xml, perfil):
     )
     paquete = "com.cercly.cercly.localqa" if perfil == "local" else "com.cercly.cercly"
     assert manifiesto.get("package") == paquete
+    if perfil == "reconocimiento":
+        verificar_manifiesto_reconocimiento(manifiesto)
     if perfil.startswith("licencia-") or perfil == "usb-debug":
         assert manifiesto.get(ANDROID + "versionCode") == "29"
         assert aplicacion.get(ANDROID + "usesCleartextTraffic") == "false"
@@ -87,14 +113,18 @@ def main():
     init = evidencia / "gradle.init.gradle"
     init.write_text(INIT, encoding="utf-8")
 
-    def caso(nombre, parametros, tareas, *, tipo=None, version=29, rechazo=None):
+    def caso(nombre, parametros, tareas, *, tipo=None, version=29, version_name="1.0.2",
+             target=None, rechazo=None):
         valores = parametros.items() if isinstance(parametros, dict) else parametros
         codificados = [base64.b64encode(f"{k}={v}".encode()).decode() for k, v in valores]
         log = evidencia / f"{nombre}.log"
         comando = [
             "./gradlew", "--offline", "--console=plain", "--init-script", str(init),
-            f"-PcerclyVersionPrueba={version}", "-Pdart-defines=" + ",".join(codificados), *tareas,
+            f"-PcerclyVersionPrueba={version}", f"-PcerclyNombrePrueba={version_name}",
+            "-Pdart-defines=" + ",".join(codificados), *tareas,
         ]
+        if target is not None:
+            comando.append(f"-Ptarget={target}")
         with log.open("w", encoding="utf-8") as salida:
             resultado = subprocess.run(comando, cwd=RAIZ / "android", stdout=salida,
                                        stderr=subprocess.STDOUT, timeout=180, check=False)
@@ -109,6 +139,67 @@ def main():
             (evidencia / f"{nombre}.xml").write_text(xml, encoding="utf-8")
             verificar_manifiesto(xml, nombre)
         print("PASS", nombre, flush=True)
+
+    target = "lib/billing_recognition.dart"
+    caso("reconocimiento", RECONOCIMIENTO, [":app:pruebasReconocimiento"], tipo="release", target=target)
+    assert "Billing SDK resuelto: com.android.billingclient:billing:9.1.0" in (
+        evidencia / "reconocimiento.log").read_text()
+    dex = list((RAIZ / "build/app/intermediates/dex/release/minifyReleaseWithR8").glob("**/*.dex"))
+    aot = list((RAIZ / "build/app/intermediates/flutter/release").glob("*/app.so"))
+    assert dex and aot, "Faltan el DEX de R8 o la compilación Flutter AOT de reconocimiento"
+    # Evalúa los binarios reales antes del empaquetado, mediante un ZIP de diagnóstico.
+    preempaque = evidencia / "reconocimiento-binarios.zip"
+    with ZipFile(preempaque, "w") as archivo:
+        for ruta in dex:
+            archivo.write(ruta, "base/dex/" + ruta.name)
+        for ruta in aot:
+            archivo.write(ruta, f"base/lib/{ruta.parent.name}/libapp.so")
+    verificar_contenido(preempaque)
+    print(f"PASS reconocimiento-binarios ({len(dex)} DEX, {len(aot)} Flutter AOT)", flush=True)
+    restringido = "Reconocimiento Billing admite una sola bandera"
+    for clave, valor, nombre in (
+        ("SUPABASE_URL", "https://aimubazregckmjchnszf.supabase.co", "produccion"),
+        ("SUPABASE_URL", "https://dlajxviqhkdcqnmczhvr.supabase.co", "staging"),
+        ("SUPABASE_URL", "http://127.0.0.1:9443", "http"),
+        ("SUPABASE_PUBLISHABLE_KEY", "sb_publishable_sintetica", "credencial"),
+        ("CERCLY_ANDROID_BILLING_USB_QA", "true", "usb"),
+        ("CERCLY_ANDROID_BILLING_LICENSE_QA", "true", "licencia"),
+        ("CERCLY_DIFUSION_PATROCINADA", "true", "publicidad"),
+        ("CERCLY_PRIVATE_PROXIMITY", "true", "geofencing"),
+        ("FLUTTER_GIT_URL", "https://externo.invalid/git", "metadata-insegura"),
+    ):
+        caso(f"reconocimiento-{nombre}", RECONOCIMIENTO | {clave: valor}, [":app:tasks"],
+             target=target, rechazo=restringido)
+    caso("reconocimiento-duplicado", [*RECONOCIMIENTO.items(), *RECONOCIMIENTO.items()], [":app:tasks"],
+         target=target, rechazo=restringido)
+    caso("reconocimiento-target", RECONOCIMIENTO, [":app:tasks"], target="lib/main.dart",
+         rechazo="requiere --target=lib/billing_recognition.dart")
+    caso("reconocimiento-version", RECONOCIMIENTO, [":app:tasks"], target=target, version=28,
+         rechazo="requiere la versión provisional 1.0.2 (29)")
+    caso("reconocimiento-nombre", RECONOCIMIENTO, [":app:tasks"], target=target, version_name="1.0.1",
+         rechazo="requiere la versión provisional 1.0.2 (29)")
+    caso("reconocimiento-debug", RECONOCIMIENTO, [":app:processDebugMainManifest"], target=target,
+         rechazo="processDebugMainManifest' not found")
+    if not (RAIZ / "android/key.properties").is_file():
+        caso("reconocimiento-sin-firma", RECONOCIMIENTO, [":app:verificarFirmaReconocimiento"], target=target,
+             rechazo="requiere el certificado de carga Cercly Upload autorizado")
+        # El almacen y la contraseña de esta prueba son sintéticos. El archivo real nunca se reemplaza.
+        clave = "solo-pruebas-locales"
+        almacen = evidencia / "firmante-ajeno.p12"
+        subprocess.run(["keytool", "-genkeypair", "-alias", "fixture", "-keyalg", "RSA", "-dname",
+                        "CN=QA sintetico", "-keystore", str(almacen), "-storepass", clave],
+                       check=True, capture_output=True)
+        propiedades = RAIZ / "android/key.properties"
+        try:
+            with propiedades.open("x", encoding="utf-8") as fichero:
+                fichero.write(f"storeFile={almacen}\nstorePassword={clave}\nkeyAlias=fixture\nkeyPassword={clave}\n")
+        except FileExistsError:
+            raise RuntimeError("Apareció una configuración de firma; se conservó intacta.") from None
+        try:
+            caso("reconocimiento-firma-ajena", RECONOCIMIENTO, [":app:verificarFirmaReconocimiento"],
+                 target=target, rechazo="requiere el certificado de carga Cercly Upload autorizado")
+        finally:
+            propiedades.unlink()
 
     fusion_debug = [":app:processDebugMainManifest"]
     caso("licencia-debug", LICENCIA, fusion_debug + [":app:testDebugUnitTest", "--rerun"],

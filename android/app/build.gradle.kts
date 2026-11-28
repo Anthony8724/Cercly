@@ -1,3 +1,6 @@
+import com.android.build.api.variant.HostTestBuilder
+import java.security.KeyStore
+import java.security.MessageDigest
 import java.util.Base64
 import java.util.Properties
 
@@ -7,12 +10,11 @@ plugins {
     id("com.google.gms.google-services") version "4.6.0" apply false
 }
 
-val firebaseBuildDefines = (project.findProperty("dart-defines") as? String)
-    .orEmpty()
-    .split(",")
-    .mapNotNull { encoded ->
-        runCatching { String(Base64.getDecoder().decode(encoded)) }.getOrNull()
-    }
+val encodedDartDefines = (project.findProperty("dart-defines") as? String).orEmpty()
+    .split(",").filter { it.isNotEmpty() }
+val firebaseBuildDefines = encodedDartDefines.mapNotNull { encoded ->
+    runCatching { String(Base64.getDecoder().decode(encoded)) }.getOrNull()
+}
 val firebaseUiEvaluation = "CERCLY_UI_EVALUATION=true" in firebaseBuildDefines
 val firebaseDemoRelease = "CERCLY_DEMO_RELEASE=true" in firebaseBuildDefines
 val isLocalAndroidQa = "CERCLY_ANDROID_LOCAL_QA=true" in firebaseBuildDefines
@@ -22,6 +24,31 @@ val isBillingLicenseQa = "CERCLY_ANDROID_BILLING_LICENSE_QA=true" in firebaseBui
 val isBillingLicenseRelease = "CERCLY_ANDROID_BILLING_LICENSE_RELEASE=true" in firebaseBuildDefines
 val isBillingUsbQa = "CERCLY_ANDROID_BILLING_USB_QA=true" in firebaseBuildDefines
 val hasBillingQa = isLocalBillingQa || isBillingLicenseQa || isBillingUsbQa
+val recognitionDefine = "CERCLY_ANDROID_BILLING_RECOGNITION"
+val isBillingRecognition = firebaseBuildDefines.any { it.substringBefore("=") == recognitionDefine }
+if (isBillingRecognition) {
+    val toolDefines = mapOf(
+        "FLUTTER_VERSION" to Regex("[0-9]+\\.[0-9]+\\.[0-9]+(?:[-+.][0-9A-Za-z.-]{1,20})?"),
+        "FLUTTER_CHANNEL" to Regex("stable|beta|master|main|dev"),
+        "FLUTTER_GIT_URL" to Regex("https://github\\.com/flutter/flutter(?:\\.git)?"),
+        "FLUTTER_FRAMEWORK_REVISION" to Regex("[0-9a-f]{7,40}"),
+        "FLUTTER_ENGINE_REVISION" to Regex("[0-9a-f]{7,40}"),
+        "FLUTTER_DART_VERSION" to Regex("[0-9]+\\.[0-9]+\\.[0-9]+(?:[-+.][0-9A-Za-z.-]{1,20})?"),
+    )
+    val keys = firebaseBuildDefines.map { it.substringBefore("=") }
+    if (encodedDartDefines.size != firebaseBuildDefines.size || keys.size != keys.toSet().size ||
+        "$recognitionDefine=true" !in firebaseBuildDefines || firebaseBuildDefines.any { entry ->
+            val key = entry.substringBefore("=")
+            key != recognitionDefine && toolDefines[key]?.matches(entry.substringAfter("=", "")) != true
+        }) {
+        throw GradleException("Reconocimiento Billing admite una sola bandera Cercly y metadatos estándar de Flutter.")
+    }
+    val repo = rootProject.projectDir.parentFile.toPath()
+    val target = (project.findProperty("target") as? String)?.let { repo.resolve(it).normalize() }
+    if (target != repo.resolve("lib/billing_recognition.dart")) {
+        throw GradleException("Reconocimiento Billing requiere --target=lib/billing_recognition.dart.")
+    }
+}
 if (isLocalBillingQa && (!isLocalAndroidQa || isLocalProximityQa ||
         "CERCLY_OWNER_LOCAL_SIMULATION=true" in firebaseBuildDefines ||
         "CERCLY_DIFUSION_PATROCINADA=true" in firebaseBuildDefines)) {
@@ -33,7 +60,7 @@ if (isLocalProximityQa && !isLocalAndroidQa) {
 
 // Firebase is configured only for registered Production/Staging application IDs.
 // UI Evaluation and Demo deliberately remain Firebase-free.
-if (!firebaseUiEvaluation && !firebaseDemoRelease && !isLocalAndroidQa && !isBillingLicenseQa && !isBillingUsbQa) {
+if (!firebaseUiEvaluation && !firebaseDemoRelease && !isLocalAndroidQa && !isBillingLicenseQa && !isBillingUsbQa && !isBillingRecognition) {
     apply(plugin = "com.google.gms.google-services")
 }
 
@@ -58,6 +85,9 @@ android {
         targetSdk = flutter.targetSdkVersion
         versionCode = flutter.versionCode
         versionName = flutter.versionName
+        if (isBillingRecognition && (versionCode != 29 || versionName != "1.0.2")) {
+            throw GradleException("Reconocimiento Billing requiere la versión provisional 1.0.2 (29).")
+        }
     }
 
     val dartDefineEntries = firebaseBuildDefines
@@ -176,17 +206,25 @@ android {
     if (isPrivateProximity) {
         throw GradleException("Production proximity remains disabled pending separate validation.")
     }
-    if (isCerclyStaging) {
-        sourceSets.getByName("test").kotlin.srcDir("src/stagingTest/kotlin")
-    } else {
-        sourceSets.getByName("test").kotlin.srcDir("src/productionCandidateTest/kotlin")
+    val testKotlin = when {
+        isBillingRecognition -> "src/billingRecognitionTest/kotlin"
+        isCerclyStaging -> "src/stagingTest/kotlin"
+        else -> "src/productionCandidateTest/kotlin"
     }
+    sourceSets.getByName("test").kotlin.srcDir(testKotlin)
     // One implementation per build. Public builds compile the receiver but the
     // main manifest keeps it disabled and requests no background permission.
-    sourceSets.getByName("main").kotlin.setSrcDirs(listOf(
-        if (isCerclyStaging) "src/staging/kotlin" else "src/productionCandidate/kotlin",
-    ))
-    if (!isCerclyStaging) {
+    val mainKotlin = when {
+        isBillingRecognition -> "src/billingRecognition/kotlin"
+        isCerclyStaging -> "src/staging/kotlin"
+        else -> "src/productionCandidate/kotlin"
+    }
+    sourceSets.getByName("main").kotlin.setSrcDirs(listOf(mainKotlin))
+    if (isBillingRecognition) {
+        testBuildType = "release"
+        sourceSets.getByName("main").manifest.srcFile("src/billingRecognition/AndroidManifest.xml")
+    }
+    if (!isCerclyStaging && !isBillingRecognition) {
         sourceSets.getByName("main").kotlin.srcDir(
             if (hasBillingQa) "src/localBillingQa/kotlin" else "src/noBilling/kotlin",
         )
@@ -308,6 +346,9 @@ android {
     buildTypes {
         release {
             signingConfig = releaseSigningConfig
+            if (isBillingRecognition) {
+                proguardFile("src/billingRecognition/billing-keep.pro")
+            }
         }
     }
 }
@@ -316,6 +357,10 @@ androidComponents {
     beforeVariants(selector().all()) { variante ->
         if ((isLocalAndroidQa || isBillingUsbQa) && variante.buildType != "debug") {
             variante.enable = false
+        }
+        if (isBillingRecognition) {
+            variante.enable = variante.buildType == "release"
+            variante.hostTests[HostTestBuilder.UNIT_TEST_TYPE]?.enable = variante.enable
         }
         if (isBillingLicenseQa && variante.buildType != (if (isBillingLicenseRelease) "release" else "debug")) {
             variante.enable = false
@@ -339,9 +384,50 @@ dependencies {
         add(if (isBillingLicenseRelease) "releaseImplementation" else "debugImplementation",
             "com.android.billingclient:billing:9.1.0")
     }
+    if (isBillingRecognition) {
+        add("releaseImplementation", "com.android.billingclient:billing:9.1.0") {
+            version { strictly("9.1.0") }
+        }
+    }
     testImplementation("junit:junit:4.13.2")
     implementation("com.google.android.gms:play-services-location:21.2.0")
     coreLibraryDesugaring(
         "com.android.tools:desugar_jdk_libs:2.1.4",
     )
+}
+
+if (isBillingRecognition) {
+    val uploadFingerprint = "f0498657b1f4c7b74c9f889f44b72a5760988fbd640a94d1d9a1e2f1c48566d5"
+    val releaseSigner = android.buildTypes.getByName("release").signingConfig
+    val verifyUpload = tasks.register("verificarFirmaReconocimiento") {
+        doLast {
+            val store = releaseSigner?.storeFile
+            val password = releaseSigner?.storePassword
+            val alias = releaseSigner?.keyAlias
+            val matches = if (store != null && password != null && alias != null) {
+                val chars = password.toCharArray()
+                try {
+                    val keystore = KeyStore.getInstance(store, chars)
+                    val cert = keystore.getCertificate(alias)
+                    keystore.isKeyEntry(alias) && cert != null &&
+                        MessageDigest.getInstance("SHA-256").digest(cert.encoded)
+                            .joinToString("") { "%02x".format(it) } == uploadFingerprint
+                } catch (_: Exception) {
+                    false
+                } finally {
+                    chars.fill('\u0000')
+                }
+            } else {
+                false
+            }
+            if (!matches) {
+                throw GradleException("Reconocimiento Billing requiere el certificado de carga Cercly Upload autorizado.")
+            }
+        }
+    }
+    tasks.configureEach {
+        if (name in setOf("validateSigningRelease", "signReleaseBundle", "packageReleaseBundle", "packageRelease")) {
+            dependsOn(verifyUpload)
+        }
+    }
 }
