@@ -378,3 +378,152 @@ begin
  return result;
 end $$;
 select pg_temp.cercly_all_fingerprints();"""
+
+
+# ------------------------------------------------- formato de la CLI (statements)
+def split_cli_statements(text):
+    """Divide SQL como lo registra la CLI de Supabase en schema_migrations.statements:
+    en ';' de nivel superior (fuera de comillas, dollar-quotes y comentarios),
+    sin ';' final, sin espacios extremos, conservando comentarios previos."""
+    out, buf, i, n = [], [], 0, len(text)
+    while i < n:
+        c = text[i]
+        if c == '-' and text.startswith('--', i):
+            j = text.find('\n', i); j = n if j < 0 else j
+            buf.append(text[i:j]); i = j; continue
+        if c == '/' and text.startswith('/*', i):
+            depth, j = 1, i + 2
+            while j < n and depth:
+                if text.startswith('/*', j): depth += 1; j += 2
+                elif text.startswith('*/', j): depth -= 1; j += 2
+                else: j += 1
+            buf.append(text[i:j]); i = j; continue
+        if c in ("'", '"'):
+            escape = c == "'" and i > 0 and text[i - 1] in 'eE' and (i < 2 or not (text[i - 2].isalnum() or text[i - 2] == '_'))
+            j = i + 1
+            while j < n:
+                if escape and text[j] == '\\': j += 2; continue
+                if text[j] == c:
+                    if j + 1 < n and text[j + 1] == c: j += 2; continue
+                    break
+                j += 1
+            buf.append(text[i:j + 1]); i = j + 1; continue
+        if c == '$':
+            m = re.match(r'\$([A-Za-z_][A-Za-z_0-9]*)?\$', text[i:])
+            if m and not (i > 0 and (text[i - 1].isalnum() or text[i - 1] == '_')):
+                tag = m.group(0); j = text.find(tag, i + len(tag))
+                if j < 0: raise ValueError('UNTERMINATED_DOLLAR_QUOTE')
+                buf.append(text[i:j + len(tag)]); i = j + len(tag); continue
+        if c == ';':
+            s = ''.join(buf).strip()
+            if s: out.append(s)
+            buf = []; i += 1; continue
+        buf.append(c); i += 1
+    s = ''.join(buf).strip()
+    if s: out.append(s)
+    return out
+
+
+def build_cli_plan(prior, allowed, read_migration, label, final_guard_sql, marker):
+    """Plan de UNA transacción; registra cada versión con statements en formato CLI."""
+    if len(set(prior) | set(allowed)) != len(prior) + len(allowed) \
+            or sorted(list(prior) + list(allowed)) != list(prior) + list(allowed):
+        raise ValueError('PLAN_VERSIONS_NOT_ORDERED_OR_OVERLAPPING')
+    quoted = lambda v: "'" + v.replace("'", "''") + "'"
+    expected = lambda vs: 'array[' + ','.join(map(quoted, vs)) + ']::text[]'
+    head = f"""-- {label}
+begin;
+set local role postgres;
+set local lock_timeout='5s';
+set local statement_timeout='120s';
+lock table supabase_migrations.schema_migrations in share row exclusive mode;
+do $guard$
+begin
+ if (select array_agg(version order by version) from supabase_migrations.schema_migrations)
+       is distinct from {expected(prior)} then
+   raise exception 'unexpected initial migration history';
+ end if;
+end;
+$guard$;
+"""
+    units = []
+    for version in allowed:
+        name, original = read_migration(version)
+        if (len(re.findall(r'^begin;\s*$', original, re.M | re.I)) != 1
+                or len(re.findall(r'^commit;\s*$', original, re.M | re.I)) != 1
+                or not re.search(r'^commit;\s*\Z', original, re.M | re.I)
+                or re.search(r'^\\', original, re.M)):
+            raise ValueError('MIGRATION_SHAPE_NOT_REVIEWED')
+        body = re.sub(r'^(?:begin|commit);[^\S\n]*$', '', original, flags=re.M | re.I)
+        literals = []
+        for k, stmt in enumerate(split_cli_statements(original)):
+            tag = f'$cercly_{version}_{k}$'
+            if tag in stmt: raise ValueError('STATEMENT_CONTAINS_MARKER')
+            literals.append(tag + stmt + tag)
+        units.append(body + '\ninsert into supabase_migrations.schema_migrations(version,name,statements) values ('
+                     + quoted(version) + ',' + quoted(name) + ',array[' + ','.join(literals) + ']::text[]);\n')
+    tail = f"""
+do $guard$
+begin
+ if (select array_agg(version order by version) from supabase_migrations.schema_migrations)
+      is distinct from {expected(list(prior) + list(allowed))} then
+   raise exception 'unexpected final migration history';
+ end if;
+{final_guard_sql}
+end;
+$guard$;
+commit;
+select '{marker}';
+"""
+    return head + ''.join(units) + tail
+
+
+def verify_recorded_cli_statements(recorded, read_migration, allowed):
+    by_version = {row['version']: row for row in recorded}
+    if sorted(by_version) != sorted(allowed) or len(recorded) != len(allowed):
+        return False
+    return all(by_version[v]['name'] == read_migration(v)[0]
+               and by_version[v]['statements'] == split_cli_statements(read_migration(v)[1]) for v in allowed)
+
+
+FINAL_GUARD_103 = """ if public.cercly_actualizacion_103() is distinct from
+     '{"comercial":false,"radar":false,"geofencing":false,"fcm":false}'::jsonb then
+   raise exception 'unexpected release gates';
+ end if;
+ if has_function_privilege('anon','public.admin_usuarios_activos_detalle(integer,integer,integer)','EXECUTE')
+ or not has_function_privilege('authenticated','public.admin_usuarios_activos_detalle(integer,integer,integer)','EXECUTE')
+ or has_schema_privilege('authenticated','cercly_comercial_privado','USAGE')
+ or to_regnamespace('cercly_difusion_privado') is not null then
+   raise exception 'unexpected privileges or sponsored notification schema';
+ end if;"""
+PRODUCTION_103_REMAINING = ('20261125213337', '20261125213338', '20261125215900', '20261126001850',
+                            '20261126005705', '20261126024942', '20261128145952')
+PRODUCTION_103_LABEL = 'Cercly Produccion 1.0.3 lista cerrada: 7 restantes sobre 44'
+PRODUCTION_103_MARKER = 'CERCLY_PROD_51_PASS'
+
+
+def build_production_103_plan(prior, read_migration):
+    if len(prior) != 44 or prior[-1] != '20261125180000':
+        raise ValueError('PRODUCTION_BASE_IS_NOT_44')
+    return build_cli_plan(prior, list(PRODUCTION_103_REMAINING), read_migration, PRODUCTION_103_LABEL,
+                          FINAL_GUARD_103, PRODUCTION_103_MARKER)
+
+
+def compare_privilege_detail(source_detail, restored_detail):
+    """Diferencias exactas de ACL de base y de funciones (incluidas extensiones)."""
+    out = {}
+    if source_detail['database_acl'] != restored_detail['database_acl']:
+        out['database_acl'] = {'source': source_detail['database_acl'], 'restored': restored_detail['database_acl']}
+    key = lambda r: (r['schema'], r['signature'])
+    s = {key(r): r for r in source_detail['all_function_acl']}
+    d = {key(r): r for r in restored_detail['all_function_acl']}
+    fn = {'missing': sorted('.'.join(k) for k in set(s) - set(d)), 'extra': sorted('.'.join(k) for k in set(d) - set(s)),
+          'owner': [], 'acl': []}
+    for k in sorted(set(s) & set(d)):
+        if s[k]['owner'] != d[k]['owner']:
+            fn['owner'].append({'function': k[1], 'extension': s[k]['extension'], 'source': s[k]['owner'], 'restored': d[k]['owner']})
+        if s[k]['acl'] != d[k]['acl']:
+            fn['acl'].append({'function': k[1], 'extension': s[k]['extension'], 'source': s[k]['acl'], 'restored': d[k]['acl']})
+    if any(fn.values()):
+        out['functions'] = fn
+    return out

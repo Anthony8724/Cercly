@@ -13,7 +13,8 @@ from verificacion_restauracion_local import (
     STAGING_103_ALLOWED, STAGING_103_PLAN_BASE, build_staging_103_plan, check_tap, compare_sequences,
     compare_visibility, evaluate_exposure, evaluate_probes, probe_sql, sequence_state_sql, targets_sql,
     verify_migration_history, verify_recorded_statements, verify_rehearsal_output, EXPOSURE_SQL,
-    ALL_DATA_FINGERPRINT_SQL)
+    ALL_DATA_FINGERPRINT_SQL, split_cli_statements, build_production_103_plan, verify_recorded_cli_statements,
+    PRODUCTION_103_REMAINING, compare_privilege_detail)
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 SEQS = [{'schemaname': 'a', 'sequencename': 's1'}, {'schemaname': 'b', 'sequencename': 's2'}]
@@ -228,6 +229,72 @@ class PlanAgainstRepository(unittest.TestCase):
             self.assertNotIn("values ('" + v + "'", plan)
 
 
+class CliFormatAndProduction(unittest.TestCase):
+    def test_splitter_edge_cases(self):
+        sql = ("-- c1\nbegin;\nselect 'a;b', \"x;y\", E'it\\'s;';\n/* c; /* n; */ */ select 2;\n"
+               "create function f() returns int language sql as $f$ select 1; $f$;\n"
+               "do $$ begin perform $q$;$q$; end $$;\ncommit;\n")
+        self.assertEqual(split_cli_statements(sql), [
+            "-- c1\nbegin", "select 'a;b', \"x;y\", E'it\\'s;'", "/* c; /* n; */ */ select 2",
+            "create function f() returns int language sql as $f$ select 1; $f$",
+            "do $$ begin perform $q$;$q$; end $$", "commit"])
+        with self.assertRaises(ValueError):
+            split_cli_statements("select $a$ x")
+
+    def test_splitter_matches_repo_files_shape(self):
+        for f in sorted((ROOT / 'supabase' / 'migrations').glob('*.sql'))[-14:]:
+            parts = split_cli_statements(f.read_text())
+            self.assertTrue(parts and all(p == p.strip() and not p.endswith(';') for p in parts), f.name)
+
+    def read(self, v):
+        git = lambda *a: subprocess.run(['git', '-C', str(ROOT), *a], capture_output=True, text=True, check=True).stdout
+        p, = [p for p in git('ls-tree', '-r', '--name-only', STAGING_103_PLAN_BASE, 'supabase/migrations/').splitlines()
+              if pathlib.Path(p).name.startswith(v + '_')]
+        return pathlib.Path(p).stem.split('_', 1)[1], git('show', STAGING_103_PLAN_BASE + ':' + p)
+
+    def prior44(self):
+        files = sorted(p.name[:14] for p in (ROOT / 'supabase' / 'migrations').glob('*.sql'))
+        return [v for v in files if v <= '20261119001108'] + ['20261119231916', '20261120034446', '20261125180000']
+
+    def test_production_plan(self):
+        prior = self.prior44()
+        self.assertEqual(len(prior), 44)
+        plan = build_production_103_plan(prior, self.read)
+        self.assertEqual(plan.count('insert into supabase_migrations.schema_migrations'), 7)
+        for v in PRODUCTION_103_REMAINING:
+            self.assertIn("values ('" + v + "'", plan)
+        for v in ('20261119231916', '20261120034446', '20261125180000', '20261126022222', '20261125214746', '20261126122041', '20261128085703'):
+            self.assertNotIn("values ('" + v + "'", plan)
+        self.assertTrue(plan.rstrip().endswith("select 'CERCLY_PROD_51_PASS';"))
+        with self.assertRaises(ValueError):
+            build_production_103_plan(prior[:-1], self.read)
+        with self.assertRaises(ValueError):
+            build_production_103_plan(prior[:41] + ['20261119231916', '20261120034446', '20261125213337'], self.read)
+
+    def test_recorded_cli_statements(self):
+        rows = [{'version': v, 'name': self.read(v)[0], 'statements': split_cli_statements(self.read(v)[1])} for v in PRODUCTION_103_REMAINING]
+        self.assertTrue(verify_recorded_cli_statements(rows, self.read, PRODUCTION_103_REMAINING))
+        bad = copy.deepcopy(rows); bad[3]['statements'].append('drop table x')
+        self.assertFalse(verify_recorded_cli_statements(bad, self.read, PRODUCTION_103_REMAINING))
+        bad = copy.deepcopy(rows); bad[0]['statements'] = [self.read(PRODUCTION_103_REMAINING[0])[1]]
+        self.assertFalse(verify_recorded_cli_statements(bad, self.read, PRODUCTION_103_REMAINING))
+        self.assertFalse(verify_recorded_cli_statements(rows[:-1], self.read, PRODUCTION_103_REMAINING))
+
+    def test_privilege_detail(self):
+        src = {'database_acl': [{'owner': 'postgres', 'acl': '{=Tc/postgres,postgres=CTc/postgres}'}],
+               'all_function_acl': [dict(schema='extensions', signature='extensions.f()', owner='supabase_admin', acl=None, extension='x'),
+                                    dict(schema='public', signature='public.g()', owner='postgres', acl='{postgres=X/postgres}', extension=None)]}
+        self.assertEqual(compare_privilege_detail(src, copy.deepcopy(src)), {})
+        dst = copy.deepcopy(src); dst['database_acl'][0]['acl'] = None
+        dst['all_function_acl'][0]['owner'] = 'op'; dst['all_function_acl'][1]['acl'] = '{postgres=X/postgres,anon=X/postgres}'
+        diff = compare_privilege_detail(src, dst)
+        self.assertIn('database_acl', diff)
+        self.assertEqual([x['function'] for x in diff['functions']['owner']], ['extensions.f()'])
+        self.assertEqual([x['function'] for x in diff['functions']['acl']], ['public.g()'])
+        dst = copy.deepcopy(src); dst['all_function_acl'].pop()
+        self.assertEqual(compare_privilege_detail(src, dst)['functions']['missing'], ['public.public.g()'])
+
+
 class RealPostgres(unittest.TestCase):
     """Comportamiento real en la imagen Supabase con roles anon/authenticated."""
 
@@ -309,6 +376,26 @@ create table qa_priv.secreta(id int); insert into qa_priv.secreta values (1); gr
         self.assertEqual(reasons(compare_sequences(seqs, seqs, wrong, read)), ['IS_CALLED_DIFFERS'])
         # La lectura antigua (lista frente a objeto) nunca podía coincidir.
         self.assertNotEqual(json.loads(self.sql(wrapped('select last_value,is_called from qa_pub.s'))), state['qa_pub.s'])
+
+    def test_real_cli_plan_executes_and_records_statements(self):
+        from verificacion_restauracion_local import build_cli_plan, verify_rehearsal_output
+        db = 'plan_cli_' + uuid.uuid4().hex[:6]
+        self.sql(f'create database {db} owner postgres;')
+        q = lambda text: self.podman(['exec', '-i', self.name, 'psql', '-X', '-qAt', '-h', '127.0.0.1', '-U', 'supabase_admin', '-d', db,
+                                       '--set=ON_ERROR_STOP=1'], text.encode()).decode()
+        q("create schema supabase_migrations; create table supabase_migrations.schema_migrations(version text primary key, statements text[], name text); insert into supabase_migrations.schema_migrations(version) values ('1'),('2'); alter schema supabase_migrations owner to postgres; alter table supabase_migrations.schema_migrations owner to postgres;")
+        files = {'3': ('crea', "-- c\nbegin;\ncreate table t(x text);\ninsert into t values ('a;b');\ncommit;\n"),
+                 '4': ('fn', "begin;\ncreate function f() returns int language sql as $$ select 1; $$;\ncommit;\n")}
+        plan = build_cli_plan(['1', '2'], ['3', '4'], lambda v: files[v], 'prueba', ' if f() <> 1 then raise exception \'x\'; end if;', 'MARCA_OK')
+        self.assertTrue(verify_rehearsal_output(q(plan), 'MARCA_OK'))
+        rows = json.loads(q("select jsonb_agg(to_jsonb(x) order by version) from (select version,name,statements from supabase_migrations.schema_migrations where version in ('3','4')) x;").strip())
+        self.assertTrue(verify_recorded_cli_statements(rows, lambda v: files[v], ['3', '4']))
+        self.assertEqual(rows[0]['statements'], ['-- c\nbegin', 'create table t(x text)', "insert into t values ('a;b')", 'commit'])
+        # La guarda inicial rechaza una base distinta y no deja nada aplicado.
+        r = subprocess.run(['podman', '--remote=false', 'exec', '-i', self.name, 'psql', '-X', '-qAt', '-h', '127.0.0.1', '-U', 'supabase_admin',
+                            '-d', db, '--set=ON_ERROR_STOP=1'], input=plan.encode(), capture_output=True, env=self.env)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertEqual(q("select count(*) from supabase_migrations.schema_migrations;").strip(), '4')
 
     def test_real_probes_clean_fixture(self):
         probes, targets = self.probes()

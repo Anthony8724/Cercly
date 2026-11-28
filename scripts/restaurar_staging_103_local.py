@@ -26,8 +26,8 @@ from recuperar_propietarios_relaciones_local import plan_relation_owner_recovery
 from verificacion_restauracion_local import (STAGING_103_ALLOWED,STAGING_103_PLAN_BASE,compare_sequences,
     sequence_state_sql,build_staging_103_plan,verify_rehearsal_output,verify_migration_history,
     verify_recorded_statements,EXPOSURE_SQL,evaluate_exposure,targets_sql,probe_sql,evaluate_probes,
-    compare_visibility,summarize_probes,check_tap,ALL_DATA_FINGERPRINT_SQL)
-REF='dlajxviqhkdcqnmczhvr'
+    compare_visibility,summarize_probes,check_tap,ALL_DATA_FINGERPRINT_SQL,build_production_103_plan,
+    verify_recorded_cli_statements,PRODUCTION_103_REMAINING,PRODUCTION_103_MARKER,compare_privilege_detail)
 IMAGE='public.ecr.aws/supabase/postgres@sha256:0450166354dc9c1d25f0322ac8b580774d4fb0184d2b087f6e4fe9499c66cf53'
 # Suites que dependen de migraciones EXCLUIDAS del lote; no aplican a este estado.
 EXCLUDED_SUITES={'monetizacion_difusion_test.sql':'20261126022222 excluida',
@@ -45,7 +45,19 @@ parser.add_argument('--recuperar-propietarios-archivados',action='store_true',he
 parser.add_argument('--backup',required=True,type=pathlib.Path)
 parser.add_argument('--private-dir',required=True,type=pathlib.Path)
 parser.add_argument('--approved-plan',required=True,type=pathlib.Path)
+parser.add_argument('--entorno',choices=('staging','produccion'),default='staging',help='Perfil del respaldo; el ensayo siempre es local')
 args=parser.parse_args()
+PROFILES={
+ 'staging':dict(ref='dlajxviqhkdcqnmczhvr',bundle='staging-database-bundle.tar.gpg',cred_prefix='cercly-staging-103-',
+   allowed=STAGING_103_ALLOWED,marker='CERCly_51_PASS',
+   build=lambda prior,read:build_staging_103_plan(prior,list(STAGING_103_ALLOWED),read),
+   recorded=lambda rows,read:verify_recorded_statements(rows,read,STAGING_103_ALLOWED)),
+ 'produccion':dict(ref='aimubazregckmjchnszf',bundle='production-database-bundle.tar.gpg',cred_prefix='cercly-prod-103-',
+   allowed=PRODUCTION_103_REMAINING,marker=PRODUCTION_103_MARKER,
+   build=build_production_103_plan,
+   recorded=lambda rows,read:verify_recorded_cli_statements(rows,read,PRODUCTION_103_REMAINING))}
+PROFILE=PROFILES[args.entorno]
+REF=PROFILE['ref'];ALLOWED=PROFILE['allowed']
 if not args.ejecutar_restauracion_local:parser.error('Falta autorización operativa explícita; no se descifra el respaldo')
 backup_root=os.environ.get('CERCLY_RESTORE_BACKUP_ROOT')
 if not backup_root:parser.error('Definir CERCLY_RESTORE_BACKUP_ROOT con la carpeta privada de respaldos')
@@ -54,10 +66,10 @@ DEST=args.backup.resolve()
 CIPHER_FILE=args.private_dir.resolve()/'cifrado'
 assert DEST.parent==pathlib.Path(backup_root).resolve() and DEST.name.endswith('-103')
 assert DEST.stat().st_mode&0o077==0 and DEST.stat().st_uid==os.getuid()
-assert CIPHER_FILE.is_relative_to(RUN_DIR) and CIPHER_FILE.parent.name.startswith('cercly-staging-103-')
+assert CIPHER_FILE.is_relative_to(RUN_DIR) and CIPHER_FILE.parent.name.startswith(PROFILE['cred_prefix'])
 assert CIPHER_FILE.stat().st_mode&0o077==0 and CIPHER_FILE.stat().st_uid==os.getuid()
 EXPECTED_SHA256=json.loads((DEST/'verification-report.json').read_text())['encrypted_sha256']
-FINAL=DEST/'staging-database-bundle.tar.gpg'
+FINAL=DEST/PROFILE['bundle']
 os.umask(0o077)
 env={k:v for k,v in os.environ.items() if k not in ['CONTAINER_HOST','CONTAINER_CONNECTION','DOCKER_HOST','PGPASSWORD','PGSERVICE','PGSERVICEFILE','PGPASSFILE']}
 name='cercly-staging-restore-'+uuid.uuid4().hex[:10]
@@ -110,6 +122,22 @@ def read_base_migration(version):
  paths=[p for p in git('ls-tree','-r','--name-only',STAGING_103_PLAN_BASE,'supabase/migrations/').splitlines() if pathlib.Path(p).name.startswith(version+'_')]
  if len(paths)!=1:raise ValueError('MIGRATION_NOT_UNIQUE_IN_BASE')
  return pathlib.Path(paths[0]).stem.split('_',1)[1],git('show',STAGING_103_PLAN_BASE+':'+paths[0])
+DETAIL_SQL={
+ 'database_acl':"select pg_get_userbyid(datdba) owner,datacl::text acl from pg_database where datname=current_database()",
+ 'all_function_acl':"select n.nspname schema,p.oid::regprocedure::text signature,pg_get_userbyid(p.proowner) owner,p.proacl::text acl,(select e.extname from pg_depend d join pg_extension e on e.oid=d.refobjid where d.classid='pg_proc'::regclass and d.objid=p.oid and d.refclassid='pg_extension'::regclass and d.deptype='e') extension from pg_proc p join pg_namespace n on n.oid=p.pronamespace where n.nspname !~ '^pg_' and n.nspname<>'information_schema' order by 1,2"}
+def privilege_detail_diff(differing):
+ detail={'differing_scopes':differing}
+ if differing and 'privilege_detail' in source:
+  restored_detail={k:json.loads(sql('begin read only; set local search_path=pg_catalog; '+wrapped(q)+' commit;')) for k,q in DETAIL_SQL.items()}
+  diff=compare_privilege_detail(source['privilege_detail'],restored_detail)
+  detail['detail']=diff
+  fn=diff.get('functions',{})
+  summary={'database_acl_differs':'database_acl' in diff,'functions_missing':len(fn.get('missing',[])),'functions_extra':len(fn.get('extra',[])),
+   'function_owner_differs':len(fn.get('owner',[])),'function_acl_differs':len(fn.get('acl',[])),
+   'owner_pairs':sorted({(x['source'],'operador_temporal' if x['restored']==operator else x['restored'],x['extension']) for x in fn.get('owner',[])}),
+   'acl_by_extension':sorted({(x['extension'] or '-') for x in fn.get('acl',[])})}
+  print('Detalle de privilegios:',json.dumps(summary,ensure_ascii=False),flush=True)
+ return detail
 def rls_probes(stranger_sub,owner_sub):
  exposure=sql_json(EXPOSURE_SQL)
  targets={role:sql_json(targets_sql(role)) for role in ('anon','authenticated')}
@@ -141,7 +169,7 @@ try:
  stage='approved_plan_reconstruction'
  source_versions=[m['version'] for m in source['migrations']]
  plan=args.approved_plan.read_text()
- rebuilt=build_staging_103_plan(source_versions,list(STAGING_103_ALLOWED),read_base_migration)
+ rebuilt=PROFILE['build'](source_versions,read_base_migration)
  verify(plan==rebuilt,'approved_plan_equals_reconstruction_from_base')
  report['approved_plan_sha256']=hashlib.sha256(plan.encode()).hexdigest()
  stage='local_instance_start'
@@ -313,7 +341,7 @@ try:
  print('Comparación de privilegios:',json.dumps({'checks':sum(a['checked'] for a in privilege_rows if a['scope']=='effective'),
      'differing_scopes':privilege_differences},ensure_ascii=False),flush=True)
  verify(len(src_map)==len(source_privileges) and len(dst_map)==len(privilege_rows) and not privilege_differences,
-   'role_effective_and_canonical_privileges',{'differing_scopes':privilege_differences})
+   'role_effective_and_canonical_privileges',privilege_detail_diff(privilege_differences))
  report['effective_privilege_observations']=sum(a['checked'] for a in privilege_rows if a['scope']=='effective')
  stage='rls_behavior_before_migrations'
  users=set(sql_json("select coalesce(jsonb_agg(id::text),'[]'::jsonb) from auth.users;"))
@@ -344,11 +372,11 @@ select coalesce(pg_temp.cercly_owner(),'');""")
  stage='migration_rehearsal_local'
  fingerprints_before_migrations=sql_json(ALL_DATA_FINGERPRINT_SQL)
  migration_log=run(['exec','-i',name,'psql','-X','-qAt','-h','127.0.0.1','-U',operator,'-d','cercly_restore','-v','ON_ERROR_STOP=1'],plan.encode()).decode()
- verify(verify_rehearsal_output(migration_log),'migration_plan_rehearsal_marker_exact')
+ verify(verify_rehearsal_output(migration_log,PROFILE['marker']),'migration_plan_rehearsal_marker_exact')
  after_versions=[x['version'] for x in sql_json("select coalesce(jsonb_agg(to_jsonb(x) order by version),'[]'::jsonb) from (select version from supabase_migrations.schema_migrations) x;")]
- verify(verify_migration_history(source_versions,after_versions,STAGING_103_ALLOWED),'migration_history_41_plus_exact_10')
- recorded=sql_json("select coalesce(jsonb_agg(to_jsonb(x) order by version),'[]'::jsonb) from (select version,name,statements from supabase_migrations.schema_migrations where version = any("+literal('{'+','.join(STAGING_103_ALLOWED)+'}')+"::text[])) x;")
- verify(verify_recorded_statements(recorded,read_base_migration,STAGING_103_ALLOWED),'recorded_statements_equal_base_files')
+ verify(verify_migration_history(source_versions,after_versions,ALLOWED),'migration_history_base_plus_exact_lote')
+ recorded=sql_json("select coalesce(jsonb_agg(to_jsonb(x) order by version),'[]'::jsonb) from (select version,name,statements from supabase_migrations.schema_migrations where version = any("+literal('{'+','.join(ALLOWED)+'}')+"::text[])) x;")
+ verify(PROFILE['recorded'](recorded,read_base_migration),'recorded_statements_equal_base_files')
  fingerprints_after_migrations=sql_json(ALL_DATA_FINGERPRINT_SQL)
  changed=sorted(k for k in fingerprints_before_migrations if fingerprints_after_migrations.get(k)!=fingerprints_before_migrations[k])
  verify(not [k for k in changed if k.split('.')[0] in ('public','auth')],'preexisting_public_auth_data_unchanged_by_migrations',{'changed':changed})
