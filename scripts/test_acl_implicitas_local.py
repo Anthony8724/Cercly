@@ -5,7 +5,7 @@ from pathlib import Path
 from cercly_backup_catalog import QUERIES,wrapped,ident
 from clasificar_acl_relaciones_local import (classify_null_acl_representation,
     relation_acl_decode_query,verify_reviewed_representation,REVIEWED_DEFAULT_RELATIONS,
-    REVIEWED_STAGING_103_DEFAULT_RELATIONS)
+    REVIEWED_STAGING_103_DEFAULT_RELATIONS,REVIEWED_PRODUCTION_103_DEFAULT_RELATIONS)
 from diagnostico_acl_relaciones_local import compare_relation_acl
 from test_correcciones_local import IMAGE
 from sql_local_session import clean_environment
@@ -134,6 +134,36 @@ def main():
         public=copy.deepcopy(explicit)
         public[0]['grantee']='PUBLIC'
         checks['staging_103_public_grant_remains_detected']=bool(classify_null_acl_representation(live_rels,live_rels,public,implicit,raw_implicit,decode)['remaining_comparison']['missing_entries'])
+        # Producción 1.0.3: seis tablas UGC con ACL explícita == acldefault('r', postgres) y RLS.
+        def prod_fixture(db,extra_sql='',rls=True,owner='postgres'):
+            sql(f'create database {db} template template0 owner postgres;')
+            sql('create schema cercly_ugc_privado;',db)
+            for (schema,table),_ in sorted(REVIEWED_PRODUCTION_103_DEFAULT_RELATIONS.items()):
+                rel=ident(schema)+'.'+ident(table)
+                sql(f'CREATE TABLE {rel} (id int); ALTER TABLE {rel} OWNER TO {ident(owner)};'+(f' ALTER TABLE {rel} ENABLE ROW LEVEL SECURITY;' if rls else ''),db)
+            implicit_p=cat('relation_acl',db);raw_p=storage(db);rels_p=cat('relations',db)
+            for (schema,table),_ in sorted(REVIEWED_PRODUCTION_103_DEFAULT_RELATIONS.items()):
+                sql(f'GRANT ALL ON TABLE {ident(schema)}.{ident(table)} TO {ident(owner)};',db)
+            if extra_sql:sql(extra_sql,db)
+            return rels_p,cat('relation_acl',db),implicit_p,raw_p
+        def prod_result(fixture):
+            rels_p,explicit_p,implicit_p,raw_p=fixture
+            return classify_null_acl_representation(rels_p,rels_p,explicit_p,implicit_p,raw_p,decode)
+        def prod_rejected(result):
+            try:verify_reviewed_representation(result)
+            except ValueError:return True
+            return bool(result['remaining_comparison']['missing_entries'] or result['remaining_comparison']['additional_entries'])
+        real=prod_result(prod_fixture('acl_prod_real'))
+        verify_reviewed_representation(real)
+        checks['production_103_real_case_accepted']=real['representation_entry_count']==48 and not real['remaining_comparison']['missing_entries'] and not real['remaining_comparison']['additional_entries'] and all('MAINTAIN' in {e['privilege_type'] for e in row['source_explicit']} for row in real['classifications'])
+        checks['production_103_other_owner_rejected']=prod_rejected(prod_result(prod_fixture('acl_prod_owner',owner='supabase_admin')))
+        checks['production_103_rls_disabled_rejected']=prod_rejected(prod_result(prod_fixture('acl_prod_norls',rls=False)))
+        checks['production_103_extra_grant_public_rejected']=prod_rejected(prod_result(prod_fixture('acl_prod_public','GRANT SELECT ON cercly_ugc_privado.normas TO PUBLIC;')))
+        checks['production_103_extra_grant_anon_rejected']=prod_rejected(prod_result(prod_fixture('acl_prod_anon','GRANT INSERT ON cercly_ugc_privado.denuncias TO anon;')))
+        checks['production_103_extra_grant_role_rejected']=prod_rejected(prod_result(prod_fixture('acl_prod_role','GRANT SELECT ON cercly_ugc_privado.bloqueos TO acl_fixture_outsider;')))
+        checks['production_103_missing_owner_privilege_rejected']=prod_rejected(prod_result(prod_fixture('acl_prod_missing','REVOKE MAINTAIN ON cercly_ugc_privado.retirados FROM postgres;')))
+        fx=prod_fixture('acl_prod_option');fx_explicit=copy.deepcopy(fx[1]);fx_explicit[0]['is_grantable']=True
+        checks['production_103_grant_option_rejected']=prod_rejected(classify_null_acl_representation(fx[0],fx[0],fx_explicit,fx[2],fx[3],decode))
         # ACL de funciones: conjunto de (grantee, grantor, privilegio, puede conceder) vía aclexplode.
         sql('create role acl_fixture_reader nosuperuser noinherit nobypassrls;')
         fn_f,fn_g,fn_h='qa_fn.f()','qa_fn.g()','qa_fn.h()'

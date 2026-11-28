@@ -49,11 +49,11 @@ parser.add_argument('--entorno',choices=('staging','produccion'),default='stagin
 args=parser.parse_args()
 PROFILES={
  'staging':dict(ref='dlajxviqhkdcqnmczhvr',bundle='staging-database-bundle.tar.gpg',cred_prefix='cercly-staging-103-',
-   allowed=STAGING_103_ALLOWED,marker='CERCly_51_PASS',
+   allowed=STAGING_103_ALLOWED,marker='CERCly_51_PASS',image=IMAGE,
    build=lambda prior,read:build_staging_103_plan(prior,list(STAGING_103_ALLOWED),read),
    recorded=lambda rows,read:verify_recorded_statements(rows,read,STAGING_103_ALLOWED)),
  'produccion':dict(ref='aimubazregckmjchnszf',bundle='production-database-bundle.tar.gpg',cred_prefix='cercly-prod-103-',
-   allowed=PRODUCTION_103_REMAINING,marker=PRODUCTION_103_MARKER,
+   allowed=PRODUCTION_103_REMAINING,marker=PRODUCTION_103_MARKER,image='docker.io/supabase/postgres@sha256:5a4314708484bec672de2c09653a5c01fb1c84a998564ac231b0325e2238ed5b',
    build=build_production_103_plan,
    recorded=lambda rows,read:verify_recorded_cli_statements(rows,read,PRODUCTION_103_REMAINING))}
 PROFILE=PROFILES[args.entorno]
@@ -174,7 +174,7 @@ try:
  report['approved_plan_sha256']=hashlib.sha256(plan.encode()).hexdigest()
  stage='local_instance_start'
  run(['run','-d','--rm','--pull=never','--log-driver=none','--network','none','--name',name,
-  '-v',str(scratch)+':/backup:ro,Z','-e','POSTGRES_HOST_AUTH_METHOD=trust',IMAGE,
+  '-v',str(scratch)+':/backup:ro,Z','-e','POSTGRES_HOST_AUTH_METHOD=trust',PROFILE['image'],
   'postgres','-c','cron.database_name=cercly_restore','-c','cron.launch_active_jobs=off','-c','logging_collector=off','-c','log_min_error_statement=panic']);started=True
  for _ in range(120):
   r=subprocess.run(['podman','--remote=false','exec',name,'pg_isready','-h','127.0.0.1','-U','supabase_admin'],capture_output=True,env=env)
