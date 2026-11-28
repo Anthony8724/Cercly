@@ -316,6 +316,33 @@ class CleanDatabase(unittest.TestCase):
             clean_truncate_sql([])
 
 
+class HarnessSetupExtraction(unittest.TestCase):
+    def test_extracts_exact_harness_text(self):
+        from verificacion_restauracion_local import extract_harness_setup
+        harness = ROOT / 'scripts' / 'test_supabase_security_local.py'
+        steps = extract_harness_setup(harness, ROOT)
+        self.assertEqual([s[0] for s in steps], ['legacy-fixtures', 'cargar_staging', 'promover_establecimientos', 'habilitar_osm_pruebas_local'])
+        self.assertEqual([s[2] for s in steps], ['supabase_admin', 'postgres', 'postgres', 'postgres'])
+        src = harness.read_text()
+        self.assertIn(steps[0][1], src)  # texto literal idéntico al del harness
+        self.assertEqual(steps[2][1], (ROOT / 'supabase/importacion_osm_tulcan/promover_establecimientos.sql').read_text())
+        self.assertNotIn("\\copy importacion_osm_tulcan_raw", steps[1][1])
+        self.assertIn((ROOT / 'supabase/seed/importacion_osm_tulcan.csv').read_text().rstrip('\n'), steps[1][1])
+        self.assertEqual(steps[0][1].count('@cercly.test'), 3)
+
+    def test_contract_change_rejected(self):
+        from verificacion_restauracion_local import extract_harness_setup
+        import tempfile
+        src = (ROOT / 'scripts' / 'test_supabase_security_local.py').read_text()
+        for bad in (src.replace("'legacy-fixtures'", "'otros-fixtures'"), src.replace("'habilitar_osm_pruebas_local'):", "):"),
+                    src.replace("else 'postgres')", "else 'supabase_admin')")):
+            with tempfile.NamedTemporaryFile('w', suffix='.py', delete=False) as f:
+                f.write(bad)
+            with self.assertRaises(ValueError):
+                extract_harness_setup(f.name, ROOT)
+            os.unlink(f.name)
+
+
 class PlanAgainstRepository(unittest.TestCase):
     def test_closed_plan_reconstructs_from_base(self):
         git = lambda *a: subprocess.run(['git', '-C', str(ROOT), *a], capture_output=True, text=True, check=True).stdout

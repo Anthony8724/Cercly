@@ -785,3 +785,46 @@ def clean_truncate_sql(targets):
     if not targets:
         raise ValueError('NO_TRUNCATE_TARGETS')
     return 'truncate table ' + ', '.join(_ident(t['schema']) + '.' + _ident(t['name']) for t in targets) + ' restrict;'
+
+
+def extract_harness_setup(harness_path, root):
+    """Pasos 1 y 2 del harness (fixtures sintéticos y semilla OSM), extraídos con ast.
+
+    Devuelve [(etiqueta, sql, usuario)]; falla si el contrato del harness cambió."""
+    import ast, pathlib
+    source = pathlib.Path(harness_path).read_text()
+    tree = ast.parse(source)
+    fixtures = None
+    osm_names = osm_original = osm_prefix = None
+    for node in ast.walk(tree):
+        if (isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == 'sql' and node.args
+                and isinstance(node.args[0], ast.Constant) and node.args[0].value == 'legacy-fixtures'):
+            user = next((k.value.value for k in node.keywords if k.arg == 'user'), None)
+            fixtures = (node.args[1].value, user)
+        if (isinstance(node, ast.For) and isinstance(node.target, ast.Name) and node.target.id == 'name_sql'
+                and isinstance(node.iter, ast.Tuple)):
+            osm_names = tuple(e.value for e in node.iter.elts)
+            for sub in ast.walk(node):
+                if isinstance(sub, ast.Assign) and any(isinstance(t, ast.Name) and t.id == 'original' for t in sub.targets):
+                    osm_original = sub.value.value
+                if (isinstance(sub, ast.Call) and isinstance(sub.func, ast.Attribute) and sub.func.attr == 'replace'
+                        and len(sub.args) == 2 and isinstance(sub.args[1], ast.BinOp)):
+                    left = sub.args[1]
+                    while isinstance(left, ast.BinOp): left = left.left
+                    osm_prefix = left.value
+    default_user = "user = user or ('supabase_admin' if args.restored_verification else 'postgres')"
+    if (fixtures is None or fixtures[1] != 'supabase_admin' or '@cercly.test' not in fixtures[0]
+            or osm_names != ('cargar_staging', 'promover_establecimientos', 'habilitar_osm_pruebas_local')
+            or not osm_original or not osm_prefix or default_user not in source):
+        raise ValueError('HARNESS_SETUP_CONTRACT_CHANGED')
+    steps = [('legacy-fixtures', fixtures[0], 'supabase_admin')]
+    root = pathlib.Path(root)
+    for n in osm_names:
+        content = (root / f'supabase/importacion_osm_tulcan/{n}.sql').read_text()
+        if n == 'cargar_staging':
+            if osm_original not in content:
+                raise ValueError('HARNESS_CSV_LOADER_CONTRACT_CHANGED')
+            csv = (root / 'supabase/seed/importacion_osm_tulcan.csv').read_text().rstrip('\n')
+            content = content.replace(osm_original, osm_prefix + csv + '\n\\.\n')
+        steps.append((n, content, 'postgres'))
+    return steps

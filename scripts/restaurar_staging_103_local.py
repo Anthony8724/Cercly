@@ -32,7 +32,7 @@ from verificacion_restauracion_local import (STAGING_103_ALLOWED,STAGING_103_PLA
     plan_extension_function_owner_recovery,plan_database_acl_recovery,compare_acl_sets,check_approved_exposure,
     PLATFORM_SETTINGS_SQL,platform_setting_overrides,compare_platform_settings,
     PREEXISTING_COLUMNS_SQL,projected_fingerprint_sql,added_columns_nonnull_sql,compare_preexisting_data,tables_keeping_columns,
-    CLEAN_TRUNCATE_TARGETS_SQL,migration_seed_statements,clean_truncate_sql)
+    CLEAN_TRUNCATE_TARGETS_SQL,migration_seed_statements,clean_truncate_sql,extract_harness_setup)
 IMAGE='public.ecr.aws/supabase/postgres@sha256:0450166354dc9c1d25f0322ac8b580774d4fb0184d2b087f6e4fe9499c66cf53'
 # Suites que dependen de migraciones EXCLUIDAS del lote; no aplican a este estado.
 EXCLUDED_SUITES={'monetizacion_difusion_test.sql':'20261126022222 excluida',
@@ -484,12 +484,17 @@ select coalesce(pg_temp.cercly_owner(),'');""")
   stmts=migration_seed_statements(read_base_migration(version)[1])
   if stmts:
    sql_clean('begin; set local search_path=public,extensions;\n'+';\n'.join(stmts)+';\ncommit;');seed_count+=len(stmts)
+ harness_steps=extract_harness_setup(SCRIPTS/'test_supabase_security_local.py',ROOT)
+ for label,text,user in harness_steps:
+  sql(text,db='cercly_limpia',user=user)
+ users_clean=json_clean("select coalesce(jsonb_agg(email order by email),'[]'::jsonb) from auth.users;")
+ verify(users_clean and all(e.endswith('@cercly.test') for e in users_clean),'clean_database_only_synthetic_users',{'users':users_clean})
  clean_catalog={label:json.loads(sql_clean('begin read only; set local search_path=pg_catalog; '+wrapped(q)+' commit;')) for label,q in QUERIES.items()}
  migrated_catalog={label:json.loads(sql('begin read only; set local search_path=pg_catalog; '+wrapped(q)+' commit;')) for label,q in QUERIES.items()}
  structure_diff=sorted(label for label in QUERIES if clean_catalog[label]!=migrated_catalog[label])
  verify(not structure_diff,'clean_database_structure_equals_migrated_copy',{'differing_catalogs':structure_diff})
- verify(sql_clean('select count(*) from auth.users;').splitlines()[-1]=='0','clean_database_has_no_users')
- report['clean_database']={'tables_truncated':len(targets),'seed_insert_statements':seed_count,'migrations_replayed_for_seed':len(applied)}
+ report['clean_database']={'tables_truncated':len(targets),'seed_insert_statements':seed_count,'migrations_replayed_for_seed':len(applied),
+   'harness_setup_steps':[x[0] for x in harness_steps],'synthetic_users':len(users_clean)}
  stage='post_migration_pgtap_clean'
  sql_clean('create extension if not exists pgtap with schema extensions;')
  before_suites=json_clean(ALL_DATA_FINGERPRINT_SQL)
