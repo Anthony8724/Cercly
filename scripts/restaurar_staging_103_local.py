@@ -31,16 +31,15 @@ from verificacion_restauracion_local import (STAGING_103_ALLOWED,STAGING_103_PLA
     fingerprint_breakdown_sql,data_fingerprint_sql,FINGERPRINT_EXTRA_FLOAT_DIGITS,
     plan_extension_function_owner_recovery,plan_database_acl_recovery,compare_acl_sets,check_approved_exposure,
     PLATFORM_SETTINGS_SQL,platform_setting_overrides,compare_platform_settings,
-    PREEXISTING_COLUMNS_SQL,projected_fingerprint_sql,added_columns_nonnull_sql,compare_preexisting_data,tables_keeping_columns)
+    PREEXISTING_COLUMNS_SQL,projected_fingerprint_sql,added_columns_nonnull_sql,compare_preexisting_data,tables_keeping_columns,
+    CLEAN_TRUNCATE_TARGETS_SQL,migration_seed_statements,clean_truncate_sql)
 IMAGE='public.ecr.aws/supabase/postgres@sha256:0450166354dc9c1d25f0322ac8b580774d4fb0184d2b087f6e4fe9499c66cf53'
 # Suites que dependen de migraciones EXCLUIDAS del lote; no aplican a este estado.
 EXCLUDED_SUITES={'monetizacion_difusion_test.sql':'20261126022222 excluida',
                  'monetizacion_play_puerta_licencia_test.sql':'20261126122041/20261128085703 excluidas'}
 # Una única afirmación lee el esquema de difusión excluido. Se sustituye por la
 # afirmación más estricta que el propio plan exige: que el esquema NO exista.
-SUITE_ADAPTATIONS={'proximidad_validacion_entrega_test.sql':(
-  "select is((select transporte from cercly_difusion_privado.configuracion),'apagado','Sistema B puede seguir apagado');",
-  "select ok(to_regnamespace('cercly_difusion_privado') is null,'Sistema B ausente: migración de difusión excluida del lote');")}
+SUITE_ADAPTATIONS={}  # Las suites se ejecutan sin modificar.
 parser=argparse.ArgumentParser(description='Restauración local aislada de un respaldo cifrado existente; sin conexiones a Supabase.')
 parser.add_argument('--ejecutar-restauracion-local', action='store_true', help='Solo usar tras autorización explícita del propietario')
 parser.add_argument('--diagnosticar-esquemas',action='store_true',help='Detenerse tras comparar esquemas y guardar diagnóstico cifrado; no certificar recuperación completa')
@@ -473,19 +472,33 @@ select coalesce(pg_temp.cercly_owner(),'');""")
  visibility_failures=compare_visibility(probes_before,probes_after,exposure,exposure2)
  verify(not visibility_failures,'post_migration_no_new_visibility_for_anon_or_stranger',{'failures':visibility_failures})
  report['rls_after']={'exposure':exposure_notes2,'summary':summarize_probes(probes_after)}
- stage='post_migration_pgtap'
- sql('create extension if not exists pgtap with schema extensions;')
- before_suites=sql_json(ALL_DATA_FINGERPRINT_SQL)
+ stage='clean_database_build'
+ applied=list(source_versions)+list(ALLOWED)
+ sql("select count(pg_terminate_backend(pid)) from pg_stat_activity where datname='cercly_restore' and pid<>pg_backend_pid();\ncreate database cercly_limpia with template cercly_restore;",db='postgres')
+ def sql_clean(q):return sql(q,db='cercly_limpia')
+ def json_clean(q):return json.loads(sql_clean(q).splitlines()[-1])
+ targets=json_clean(CLEAN_TRUNCATE_TARGETS_SQL)
+ sql_clean('begin; '+clean_truncate_sql(targets)+' commit;')
+ seed_count=0
+ for version in applied:
+  stmts=migration_seed_statements(read_base_migration(version)[1])
+  if stmts:
+   sql_clean('begin; set local search_path=public,extensions;\n'+';\n'.join(stmts)+';\ncommit;');seed_count+=len(stmts)
+ clean_catalog={label:json.loads(sql_clean('begin read only; set local search_path=pg_catalog; '+wrapped(q)+' commit;')) for label,q in QUERIES.items()}
+ migrated_catalog={label:json.loads(sql('begin read only; set local search_path=pg_catalog; '+wrapped(q)+' commit;')) for label,q in QUERIES.items()}
+ structure_diff=sorted(label for label in QUERIES if clean_catalog[label]!=migrated_catalog[label])
+ verify(not structure_diff,'clean_database_structure_equals_migrated_copy',{'differing_catalogs':structure_diff})
+ verify(sql_clean('select count(*) from auth.users;').splitlines()[-1]=='0','clean_database_has_no_users')
+ report['clean_database']={'tables_truncated':len(targets),'seed_insert_statements':seed_count,'migrations_replayed_for_seed':len(applied)}
+ stage='post_migration_pgtap_clean'
+ sql_clean('create extension if not exists pgtap with schema extensions;')
+ before_suites=json_clean(ALL_DATA_FINGERPRINT_SQL)
  suites={}
  for path in sorted((ROOT/'supabase'/'tests').glob('*_test.sql')):
   if path.name in EXCLUDED_SUITES:
    suites[path.name]='skipped: '+EXCLUDED_SUITES[path.name];continue
   text=path.read_text()
-  if path.name in SUITE_ADAPTATIONS:
-   old,new=SUITE_ADAPTATIONS[path.name]
-   verify(text.count(old)==1,'suite_adaptation_exact_'+path.stem)
-   text=text.replace(old,new)
-  r=subprocess.run(['podman','--remote=false','exec','-i',name,'psql','-X','-At','-h','127.0.0.1','-U','supabase_admin','-d','cercly_restore','-v','ON_ERROR_STOP=1'],input=text.encode(),capture_output=True,env=env,timeout=300)
+  r=subprocess.run(['podman','--remote=false','exec','-i',name,'psql','-X','-At','-h','127.0.0.1','-U','supabase_admin','-d','cercly_limpia','-v','ON_ERROR_STOP=1'],input=text.encode(),capture_output=True,env=env,timeout=300)
   planned=check_tap(r.stdout.decode()) if r.returncode==0 else None
   suites[path.name]=planned if planned else 'FAILED'
   if not planned:
@@ -493,8 +506,8 @@ select coalesce(pg_temp.cercly_owner(),'');""")
    fail('PGTAP_SUITE_FAILED_'+path.stem.upper(),{'suite':path.name,'exit':r.returncode,'stdout':r.stdout.decode()[-20000:],'stderr':r.stderr.decode()[-5000:]})
   checks.append({'check':'pgtap_'+path.stem,'passed':True})
   print('pgTAP',path.name,str(planned)+'/'+str(planned),flush=True)
- verify(before_suites==sql_json(ALL_DATA_FINGERPRINT_SQL),'pgtap_suites_left_data_unchanged')
- report['post_migration_pgtap']={'suites':suites,'assertions':sum(v for v in suites.values() if isinstance(v,int))}
+ verify(before_suites==json_clean(ALL_DATA_FINGERPRINT_SQL),'pgtap_suites_left_data_unchanged')
+ report['post_migration_pgtap']={'database':'cercly_limpia','suites':suites,'assertions':sum(v for v in suites.values() if isinstance(v,int))}
  pending=['PostgREST/HTTP, Auth GoTrue, Storage y Edge no se ejercitan en este contenedor',
   'Suites de difusión y puerta Play omitidas: dependen de migraciones excluidas']
  for key in ['failed_stage','failure_category','failure_exit_code','failure_sqlstate','encrypted_diagnostic']:

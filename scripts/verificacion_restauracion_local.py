@@ -761,3 +761,26 @@ def tables_keeping_columns(before_columns, after_columns):
     """Tablas cuyo conjunto de columnas preexistentes (nombre y tipo) sigue presente."""
     after = {(t['schema'], t['name']): {tuple(c) for c in t['columns']} for t in after_columns}
     return [t for t in before_columns if (t['schema'], t['name']) in after and {tuple(c) for c in t['columns']} <= after[(t['schema'], t['name'])]]
+
+
+CLEAN_TRUNCATE_TARGETS_SQL = """select coalesce(jsonb_agg(to_jsonb(x) order by x.schema,x.name),'[]'::jsonb) from (
+ select n.nspname schema,c.relname name from pg_catalog.pg_class c join pg_catalog.pg_namespace n on n.oid=c.relnamespace
+ where c.relkind in ('r','p') and not c.relispartition and n.nspname !~ '^pg_' and n.nspname not in ('information_schema','supabase_migrations')
+  and not exists(select 1 from pg_catalog.pg_depend d where d.classid='pg_catalog.pg_class'::regclass and d.objid=c.oid and d.deptype='e')
+  and not (c.relname in ('schema_migrations','migrations') and n.nspname in ('auth','storage','realtime'))) x;"""
+
+
+def migration_seed_statements(text):
+    """INSERT de nivel superior de una migración (los datos que la migración crea)."""
+    out = []
+    for stmt in split_cli_statements(text):
+        body = re.sub(r'^(\s*(--[^\n]*\n|/\*.*?\*/))*', '', stmt, flags=re.S).lstrip().lower()
+        if body.startswith('insert ') or body.startswith('insert\n'):
+            out.append(stmt)
+    return out
+
+
+def clean_truncate_sql(targets):
+    if not targets:
+        raise ValueError('NO_TRUNCATE_TARGETS')
+    return 'truncate table ' + ', '.join(_ident(t['schema']) + '.' + _ident(t['name']) for t in targets) + ' restrict;'

@@ -298,6 +298,22 @@ class ExtensionViewVisibility(unittest.TestCase):
         self.assertEqual(reasons(compare_visibility(self.mk('rows:10', 'rows:1'), self.mk('rows:40', 'rows:1'))), ['MORE_ROWS_VISIBLE'] * 2)
 
 
+class CleanDatabase(unittest.TestCase):
+    def test_seed_statements(self):
+        from verificacion_restauracion_local import migration_seed_statements
+        sql = ("-- c\nbegin;\ninsert into public.categorias(id) values (1);\n"
+               "create function f() returns void language sql as $$ insert into x values (1); $$;\n"
+               "/* nota */ insert into storage.buckets(id) values ('b');\nupdate public.t set a=1;\ncommit;\n")
+        self.assertEqual(migration_seed_statements(sql), ['insert into public.categorias(id) values (1)', "/* nota */ insert into storage.buckets(id) values ('b')"])
+
+    def test_truncate_sql(self):
+        from verificacion_restauracion_local import clean_truncate_sql
+        self.assertEqual(clean_truncate_sql([{'schema': 'public', 'name': 'a"b'}, {'schema': 'auth', 'name': 'users'}]),
+                         'truncate table "public"."a""b", "auth"."users" restrict;')
+        with self.assertRaises(ValueError):
+            clean_truncate_sql([])
+
+
 class PlanAgainstRepository(unittest.TestCase):
     def test_closed_plan_reconstructs_from_base(self):
         git = lambda *a: subprocess.run(['git', '-C', str(ROOT), *a], capture_output=True, text=True, check=True).stdout
