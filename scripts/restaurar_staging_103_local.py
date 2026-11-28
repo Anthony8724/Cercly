@@ -102,8 +102,9 @@ def run(args,data=None,timeout=180):
   state=re.search(rb'(?:ERROR|FATAL):\s+([A-Z0-9]{5})\b',r.stderr)
   raise Failure(reason,r.returncode,state.group(1).decode() if state else None,r.stderr)
  return r.stdout
-def sql(query,db='cercly_restore',user=None):
- return run(['exec','-i',name,'psql','-X','-qAt','-h','127.0.0.1','-U',user or operator,'-d',db,'--set=ON_ERROR_STOP=1','--set=VERBOSITY=sqlstate','--set=SHOW_CONTEXT=never'],query.encode()).decode().strip()
+def sql(query,db='cercly_restore',user=None,verbose=False):
+ verbosity=['--set=VERBOSITY=default'] if verbose else ['--set=VERBOSITY=sqlstate','--set=SHOW_CONTEXT=never']
+ return run(['exec','-i',name,'psql','-X','-qAt','-h','127.0.0.1','-U',user or operator,'-d',db,'--set=ON_ERROR_STOP=1',*verbosity],query.encode()).decode().strip()
 def sql_json(query):
  return json.loads(sql(query).splitlines()[-1])
 def cipher(request):
@@ -475,7 +476,7 @@ select coalesce(pg_temp.cercly_owner(),'');""")
  stage='clean_database_build'
  applied=list(source_versions)+list(ALLOWED)
  sql("select count(pg_terminate_backend(pid)) from pg_stat_activity where datname='cercly_restore' and pid<>pg_backend_pid();\ncreate database cercly_limpia with template cercly_restore;",db='postgres')
- def sql_clean(q):return sql(q,db='cercly_limpia')
+ def sql_clean(q):return sql(q,db='cercly_limpia',verbose=True)
  def json_clean(q):return json.loads(sql_clean(q).splitlines()[-1])
  targets=json_clean(CLEAN_TRUNCATE_TARGETS_SQL)
  sql_clean('begin; '+clean_truncate_sql(targets)+' commit;')
@@ -486,7 +487,7 @@ select coalesce(pg_temp.cercly_owner(),'');""")
    sql_clean('begin; set local search_path=public,extensions;\n'+';\n'.join(stmts)+';\ncommit;');seed_count+=len(stmts)
  harness_steps=extract_harness_setup(SCRIPTS/'test_supabase_security_local.py',ROOT)
  for label,text,user in harness_steps:
-  sql(text,db='cercly_limpia',user=user)
+  sql(text,db='cercly_limpia',user=user,verbose=True)
  users_clean=json_clean("select coalesce(jsonb_agg(email order by email),'[]'::jsonb) from auth.users;")
  verify(users_clean and all(e.endswith('@cercly.test') for e in users_clean),'clean_database_only_synthetic_users',{'users':users_clean})
  clean_catalog={label:json.loads(sql_clean('begin read only; set local search_path=pg_catalog; '+wrapped(q)+' commit;')) for label,q in QUERIES.items()}

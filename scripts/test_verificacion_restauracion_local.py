@@ -304,7 +304,8 @@ class CleanDatabase(unittest.TestCase):
         sql = ("-- c\nbegin;\ninsert into public.categorias(id) values (1);\n"
                "create function f() returns void language sql as $$ insert into x values (1); $$;\n"
                "/* nota */ insert into storage.buckets(id) values ('b');\nupdate public.t set a=1;\ncommit;\n")
-        self.assertEqual(migration_seed_statements(sql), ['insert into public.categorias(id) values (1)', "/* nota */ insert into storage.buckets(id) values ('b')"])
+        self.assertEqual(migration_seed_statements(sql), ['insert into public.categorias(id) values (1)', "/* nota */ insert into storage.buckets(id) values ('b')", 'update public.t set a=1'])
+        self.assertEqual(migration_seed_statements("begin;\ndelete from public.x where false;\ndo $$ begin insert into y values (1); end $$;\ncommit;\n"), ['delete from public.x where false'])
         tmp = "begin;\ncreate temp table legacy on commit drop as select id from public.t;\ninsert into public.u select id from legacy;\ncreate table public.z(i int);\ncommit;\n"
         self.assertEqual(migration_seed_statements(tmp), ['create temp table legacy on commit drop as select id from public.t', 'insert into public.u select id from legacy'])
 

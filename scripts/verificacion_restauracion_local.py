@@ -771,12 +771,13 @@ CLEAN_TRUNCATE_TARGETS_SQL = """select coalesce(jsonb_agg(to_jsonb(x) order by x
 
 
 def migration_seed_statements(text):
-    """INSERT de nivel superior de una migración (los datos que la migración crea),
-    junto con las tablas TEMPORALES que esos INSERT leen, en su orden original."""
+    """Sentencias de datos de nivel superior de una migración (INSERT, UPDATE, DELETE),
+    junto con las tablas TEMPORALES que leen, en su orden original. Los bloques DO
+    de las migraciones aplicadas solo contienen DDL y no se repiten."""
     out = []
     for stmt in split_cli_statements(text):
         body = re.sub(r'^(\s*(--[^\n]*\n|/\*.*?\*/))*', '', stmt, flags=re.S).lstrip().lower()
-        if re.match(r'insert\s', body) or re.match(r'create\s+(temp|temporary)\s+table\s', body):
+        if re.match(r'(insert|update|delete)\s', body) or re.match(r'create\s+(temp|temporary)\s+table\s', body):
             out.append(stmt)
     return out
 
