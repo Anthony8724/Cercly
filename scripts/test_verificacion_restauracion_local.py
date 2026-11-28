@@ -269,6 +269,35 @@ class ProbeRules(unittest.TestCase):
         self.assertEqual(compare_visibility(before, dict(before, stranger=probe([('t', 'select', 'rows:2'), ('n', 'select', 'rows:0')]))), [])
 
 
+class ExtensionViewVisibility(unittest.TestCase):
+    def setUp(self):
+        self.exp = [dict(schema='extensions', name='pg_stat_statements', relkind='v', owner='postgres', rls=False, force_rls=False,
+                         extension_member=True, security_invoker='false', policies=0, roles={'anon': role(select=True), 'authenticated': role(select=True)}),
+                    dict(schema='public', name='vista', relkind='v', owner='postgres', rls=False, force_rls=False,
+                         extension_member=False, security_invoker='true', policies=0, roles={'anon': role(select=True), 'authenticated': role(select=True)})]
+        mk = lambda a, b: {'anon': [dict(schema='extensions', name='pg_stat_statements', action='select', result=a),
+                                     dict(schema='public', name='vista', action='select', result=b)],
+                           'stranger': [dict(schema='extensions', name='pg_stat_statements', action='select', result=a),
+                                         dict(schema='public', name='vista', action='select', result=b)]}
+        self.mk = mk
+
+    def test_extension_view_rows_grow_with_same_exposure_passes(self):
+        self.assertEqual(compare_visibility(self.mk('rows:10', 'rows:1'), self.mk('rows:40', 'rows:1'), self.exp, copy.deepcopy(self.exp)), [])
+
+    def test_extension_view_newly_readable_rejected(self):
+        self.assertEqual(reasons(compare_visibility(self.mk('denied', 'rows:1'), self.mk('rows:4', 'rows:1'), self.exp, copy.deepcopy(self.exp))), ['NEWLY_READABLE'] * 2)
+
+    def test_extension_view_exposure_change_rejected(self):
+        after = copy.deepcopy(self.exp); after[0]['roles']['anon']['insert'] = True
+        self.assertIn('EXTENSION_VIEW_EXPOSURE_CHANGED', reasons(compare_visibility(self.mk('rows:10', 'rows:1'), self.mk('rows:40', 'rows:1'), self.exp, after)))
+
+    def test_own_view_rows_growth_still_rejected(self):
+        self.assertEqual(reasons(compare_visibility(self.mk('rows:10', 'rows:1'), self.mk('rows:10', 'rows:2'), self.exp, copy.deepcopy(self.exp))), ['MORE_ROWS_VISIBLE'] * 2)
+
+    def test_without_exposure_counts_still_compared(self):
+        self.assertEqual(reasons(compare_visibility(self.mk('rows:10', 'rows:1'), self.mk('rows:40', 'rows:1'))), ['MORE_ROWS_VISIBLE'] * 2)
+
+
 class PlanAgainstRepository(unittest.TestCase):
     def test_closed_plan_reconstructs_from_base(self):
         git = lambda *a: subprocess.run(['git', '-C', str(ROOT), *a], capture_output=True, text=True, check=True).stdout

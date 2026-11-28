@@ -470,7 +470,7 @@ select coalesce(pg_temp.cercly_owner(),'');""")
  verify(not exposure_problems,'post_migration_rls_exposure_exactly_approved_findings',{'problems':exposure_problems,'failures':exposure_failures})
  probe_failures=evaluate_probes(probes_after,exposure2,targets2['anon'])
  verify(not probe_failures,'post_migration_rls_behavior',{'failures':probe_failures,'summary':summarize_probes(probes_after)})
- visibility_failures=compare_visibility(probes_before,probes_after)
+ visibility_failures=compare_visibility(probes_before,probes_after,exposure,exposure2)
  verify(not visibility_failures,'post_migration_no_new_visibility_for_anon_or_stranger',{'failures':visibility_failures})
  report['rls_after']={'exposure':exposure_notes2,'summary':summarize_probes(probes_after)}
  stage='post_migration_pgtap'

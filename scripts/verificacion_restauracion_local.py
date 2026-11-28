@@ -325,9 +325,22 @@ def evaluate_probes(probes, exposure_rows, targets):
     return failures
 
 
-def compare_visibility(before, after):
-    """Las tablas preexistentes no pueden volverse más visibles para anon ni para el ajeno."""
+def compare_visibility(before, after, exposure_before=None, exposure_after=None):
+    """Las tablas preexistentes no pueden volverse más visibles para anon ni para el ajeno.
+
+    Vistas miembro de una extensión (contenido = estado del servidor): se compara
+    legibilidad, no filas, y su exposición debe ser idéntica antes y después."""
     failures = []
+    ext_views = set()
+    if exposure_before is not None and exposure_after is not None:
+        eb = {(r['schema'], r['name']): r for r in exposure_before}
+        ea = {(r['schema'], r['name']): r for r in exposure_after}
+        for key, row in eb.items():
+            if row['relkind'] in ('v', 'm') and row['extension_member']:
+                if ea.get(key) != row:
+                    failures.append({'object': '.'.join(key), 'reason': 'EXTENSION_VIEW_EXPOSURE_CHANGED'})
+                else:
+                    ext_views.add(key)
     for principal in ('anon', 'stranger'):
         b = {(r['schema'], r['name']): r['result'] for r in before[principal] if r['action'] == 'select'}
         a = {(r['schema'], r['name']): r['result'] for r in after[principal] if r['action'] == 'select'}
@@ -335,7 +348,7 @@ def compare_visibility(before, after):
             nb, na = _rows(b[key]), _rows(a[key])
             if nb is None and na is not None and na > 0:
                 failures.append({'principal': principal, 'object': '.'.join(key), 'reason': 'NEWLY_READABLE'})
-            elif nb is not None and na is not None and na > nb:
+            elif nb is not None and na is not None and na > nb and key not in ext_views:
                 failures.append({'principal': principal, 'object': '.'.join(key), 'reason': 'MORE_ROWS_VISIBLE'})
         for key in sorted(set(a) - set(b)):
             na = _rows(a[key])
