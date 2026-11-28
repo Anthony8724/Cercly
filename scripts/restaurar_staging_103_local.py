@@ -183,28 +183,14 @@ try:
    if r.returncode==0:return
    time.sleep(.5)
   fail('LOCAL_POSTGRES_START_TIMEOUT')
- base_args=['postgres','-D','/etc/postgresql','-c','cron.database_name=cercly_restore','-c','cron.launch_active_jobs=off','-c','logging_collector=off','-c','log_min_error_statement=panic']
- settings_ref_path=CIPHER_FILE.parent/'remote_settings.json'
- settings_ref=json.loads(settings_ref_path.read_text()) if settings_ref_path.is_file() else None
- verify(settings_ref is not None or args.entorno=='staging','platform_settings_reference_present')
- overrides=[]
- if settings_ref is not None:
-  probe_name=name+'-probe'
-  run(['run','-d','--rm','--pull=never','--log-driver=none','--network','none','--name',probe_name,'-e','POSTGRES_HOST_AUTH_METHOD=trust',PROFILE['image'],*base_args])
-  try:
-   wait_ready(probe_name)
-   image_defaults=json.loads(run(['exec','-i',probe_name,'psql','-X','-qAt','-h','127.0.0.1','-U','supabase_admin','-d','postgres'],PLATFORM_SETTINGS_SQL.encode()).decode().strip())
-  finally:
-   subprocess.run(['podman','--remote=false','stop','--time','2',probe_name],capture_output=True,env=env,timeout=30)
-  overrides=[x for pair in platform_setting_overrides(settings_ref,image_defaults) for x in pair]
- run(['run','-d','--rm','--pull=never','--log-driver=none','--network','none','--name',name,
-  '-v',str(scratch)+':/backup:ro,Z','-e','POSTGRES_HOST_AUTH_METHOD=trust',PROFILE['image'],*base_args,*overrides]);started=True
+ # Fase 1: restaurar y verificar con la configuración simple. Fase 2 (más abajo):
+ # reiniciar el MISMO directorio de datos (en RAM) con la configuración de plataforma.
+ pgdata=scratch/'pgdata';pgdata.mkdir(mode=0o700)
+ mounts=['-v',str(scratch)+':/backup:ro,Z','-v',str(pgdata)+':/var/lib/postgresql/data:Z']
+ run(['run','-d','--rm','--pull=never','--log-driver=none','--network','none','--name',name,*mounts,
+  '-e','POSTGRES_HOST_AUTH_METHOD=trust',PROFILE['image'],
+  'postgres','-c','cron.database_name=cercly_restore','-c','cron.launch_active_jobs=off','-c','logging_collector=off','-c','log_min_error_statement=panic']);started=True
  wait_ready(name)
- if settings_ref is not None:
-  local_settings=json.loads(sql(PLATFORM_SETTINGS_SQL,db='postgres',user='supabase_admin'))
-  setting_problems,setting_tolerated=compare_platform_settings(settings_ref,local_settings)
-  verify(not setting_problems,'platform_settings_equal_reference',{'problems':setting_problems})
-  report['platform_settings_tolerated_non_enforcing']=setting_tolerated
  verify(run(['inspect',name,'--format','{{.HostConfig.NetworkMode}}']).strip()==b'none','network_none')
  stage='restore_roles_prepare.bootstrap_identity'
  verify(sql("select rolsuper from pg_roles where rolname=current_user;",db='postgres',user='supabase_admin')=='t','bootstrap_superuser')
@@ -392,6 +378,37 @@ try:
  verify(len(src_map)==len(source_privileges) and len(dst_map)==len(privilege_rows) and not privilege_differences,
    'role_effective_and_canonical_privileges',privilege_detail_diff(privilege_differences))
  report['effective_privilege_observations']=sum(a['checked'] for a in privilege_rows if a['scope']=='effective')
+ stage='platform_config_restart'
+ settings_ref_path=CIPHER_FILE.parent/'remote_settings.json'
+ settings_ref=json.loads(settings_ref_path.read_text()) if settings_ref_path.is_file() else None
+ verify(settings_ref is not None or args.entorno=='staging','platform_settings_reference_present')
+ platform_args=['postgres','-D','/etc/postgresql','-c','cron.database_name=cercly_restore','-c','cron.launch_active_jobs=off','-c','logging_collector=off','-c','log_min_error_statement=panic']
+ overrides=[]
+ if settings_ref is not None:
+  probe_name=name+'-probe'
+  run(['run','-d','--rm','--pull=never','--log-driver=none','--network','none','--name',probe_name,'-e','POSTGRES_HOST_AUTH_METHOD=trust',PROFILE['image'],*platform_args])
+  try:
+   wait_ready(probe_name)
+   image_defaults=json.loads(run(['exec','-i',probe_name,'psql','-X','-qAt','-h','127.0.0.1','-U','supabase_admin','-d','postgres'],PLATFORM_SETTINGS_SQL.encode()).decode().strip())
+  finally:
+   subprocess.run(['podman','--remote=false','stop','--time','2',probe_name],capture_output=True,env=env,timeout=30)
+  overrides=[x for pair in platform_setting_overrides(settings_ref,image_defaults) for x in pair]
+ run(['stop','--time','20',name]);started=False
+ name=name+'-plataforma'
+ run(['run','-d','--rm','--pull=never','--log-driver=none','--network','none','--name',name,*mounts,
+  '-e','POSTGRES_HOST_AUTH_METHOD=trust',PROFILE['image'],*platform_args,*overrides]);started=True
+ wait_ready(name)
+ verify(run(['inspect',name,'--format','{{.HostConfig.NetworkMode}}']).strip()==b'none','network_none_platform')
+ verify(sql("select current_setting('cron.launch_active_jobs');")=='off','cron_disabled_platform')
+ if settings_ref is not None:
+  local_settings=json.loads(sql(PLATFORM_SETTINGS_SQL,db='postgres',user='supabase_admin'))
+  setting_problems,setting_tolerated=compare_platform_settings(settings_ref,local_settings)
+  verify(not setting_problems,'platform_settings_equal_reference',{'problems':setting_problems})
+  report['platform_settings_tolerated_non_enforcing']=setting_tolerated
+ privilege_rows=json.loads(sql('begin read only; set local search_path=pg_catalog; '+privilege_sql+' commit;'))
+ dst_map={key_of(a):a for a in privilege_rows}
+ again=sorted(k for k in set(src_map)|set(dst_map) if src_map.get(k)!=dst_map.get(k))
+ verify(not again,'privileges_identical_after_platform_restart',{'differing_scopes':again})
  stage='rls_behavior_before_migrations'
  users=set(sql_json("select coalesce(jsonb_agg(id::text),'[]'::jsonb) from auth.users;"))
  stranger_sub=str(uuid.uuid4())
@@ -505,6 +522,8 @@ except Exception as error:
  sys.exit(1)
 finally:
  if started:subprocess.run(['podman','--remote=false','stop','--time','2',name],capture_output=True,env=env,timeout=30)
- if scratch and scratch.exists():shutil.rmtree(scratch)
+ if scratch and scratch.exists():
+  if (scratch/'pgdata').exists():subprocess.run(['podman','unshare','rm','-rf',str(scratch/'pgdata')],capture_output=True,env=env,timeout=120)
+  shutil.rmtree(scratch)
  try:cipher({'operation':'stop'})
  except Exception:pass
