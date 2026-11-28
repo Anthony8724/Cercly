@@ -673,3 +673,30 @@ def check_approved_exposure(rows, failures, approved=APPROVED_PRIOR_EXPOSURE_103
         if actual != spec['row']:
             problems.append({'reason': 'APPROVED_OBJECT_SPEC_DIFFERS', 'object': '.'.join(key)})
     return problems
+
+
+PLATFORM_SETTINGS_SQL = ("select coalesce(jsonb_object_agg(name,setting order by name),'{}'::jsonb) from pg_settings "
+                         "where name like 'supautils.%' or name in ('shared_preload_libraries','server_version_num','session_preload_libraries');")
+NON_ENFORCING_VALUES = ('warn', 'off', '')
+
+
+def platform_setting_overrides(reference, image_defaults):
+    """-c para igualar los ajustes que existen en la imagen y difieren de la referencia."""
+    keys = [k for k in sorted(reference) if k.startswith('supautils.') and k in image_defaults and reference[k] != image_defaults[k]]
+    return [('-c', k + '=' + reference[k]) for k in keys]
+
+
+def compare_platform_settings(reference, local):
+    """Igualdad exacta; un ajuste presente en un solo lado solo se admite si no impone nada."""
+    problems, tolerated = [], []
+    for k in sorted(set(reference) | set(local)):
+        a, b = reference.get(k), local.get(k)
+        if a == b:
+            continue
+        if k in reference and k in local:
+            problems.append({'setting': k, 'reason': 'SETTING_DIFFERS'})
+        elif (a if a is not None else b).strip().lower() in NON_ENFORCING_VALUES:
+            tolerated.append({'setting': k, 'only_in': 'reference' if a is not None else 'local', 'value': a if a is not None else b})
+        else:
+            problems.append({'setting': k, 'reason': 'ENFORCING_SETTING_ONLY_ON_ONE_SIDE'})
+    return problems, tolerated

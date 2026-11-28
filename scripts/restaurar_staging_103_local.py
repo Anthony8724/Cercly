@@ -29,7 +29,8 @@ from verificacion_restauracion_local import (STAGING_103_ALLOWED,STAGING_103_PLA
     compare_visibility,summarize_probes,check_tap,ALL_DATA_FINGERPRINT_SQL,build_production_103_plan,
     verify_recorded_cli_statements,PRODUCTION_103_REMAINING,PRODUCTION_103_MARKER,compare_privilege_detail,
     fingerprint_breakdown_sql,data_fingerprint_sql,FINGERPRINT_EXTRA_FLOAT_DIGITS,
-    plan_extension_function_owner_recovery,plan_database_acl_recovery,compare_acl_sets,check_approved_exposure)
+    plan_extension_function_owner_recovery,plan_database_acl_recovery,compare_acl_sets,check_approved_exposure,
+    PLATFORM_SETTINGS_SQL,platform_setting_overrides,compare_platform_settings)
 IMAGE='public.ecr.aws/supabase/postgres@sha256:0450166354dc9c1d25f0322ac8b580774d4fb0184d2b087f6e4fe9499c66cf53'
 # Suites que dependen de migraciones EXCLUIDAS del lote; no aplican a este estado.
 EXCLUDED_SUITES={'monetizacion_difusion_test.sql':'20261126022222 excluida',
@@ -176,14 +177,34 @@ try:
  verify(plan==rebuilt,'approved_plan_equals_reconstruction_from_base')
  report['approved_plan_sha256']=hashlib.sha256(plan.encode()).hexdigest()
  stage='local_instance_start'
+ def wait_ready(container):
+  for _ in range(120):
+   r=subprocess.run(['podman','--remote=false','exec',container,'pg_isready','-h','127.0.0.1','-U','supabase_admin'],capture_output=True,env=env)
+   if r.returncode==0:return
+   time.sleep(.5)
+  fail('LOCAL_POSTGRES_START_TIMEOUT')
+ base_args=['postgres','-D','/etc/postgresql','-c','cron.database_name=cercly_restore','-c','cron.launch_active_jobs=off','-c','logging_collector=off','-c','log_min_error_statement=panic']
+ settings_ref_path=CIPHER_FILE.parent/'remote_settings.json'
+ settings_ref=json.loads(settings_ref_path.read_text()) if settings_ref_path.is_file() else None
+ verify(settings_ref is not None or args.entorno=='staging','platform_settings_reference_present')
+ overrides=[]
+ if settings_ref is not None:
+  probe_name=name+'-probe'
+  run(['run','-d','--rm','--pull=never','--log-driver=none','--network','none','--name',probe_name,'-e','POSTGRES_HOST_AUTH_METHOD=trust',PROFILE['image'],*base_args])
+  try:
+   wait_ready(probe_name)
+   image_defaults=json.loads(run(['exec','-i',probe_name,'psql','-X','-qAt','-h','127.0.0.1','-U','supabase_admin','-d','postgres'],PLATFORM_SETTINGS_SQL.encode()).decode().strip())
+  finally:
+   subprocess.run(['podman','--remote=false','stop','--time','2',probe_name],capture_output=True,env=env,timeout=30)
+  overrides=[x for pair in platform_setting_overrides(settings_ref,image_defaults) for x in pair]
  run(['run','-d','--rm','--pull=never','--log-driver=none','--network','none','--name',name,
-  '-v',str(scratch)+':/backup:ro,Z','-e','POSTGRES_HOST_AUTH_METHOD=trust',PROFILE['image'],
-  'postgres','-c','cron.database_name=cercly_restore','-c','cron.launch_active_jobs=off','-c','logging_collector=off','-c','log_min_error_statement=panic']);started=True
- for _ in range(120):
-  r=subprocess.run(['podman','--remote=false','exec',name,'pg_isready','-h','127.0.0.1','-U','supabase_admin'],capture_output=True,env=env)
-  if r.returncode==0:break
-  time.sleep(.5)
- else:fail('LOCAL_POSTGRES_START_TIMEOUT')
+  '-v',str(scratch)+':/backup:ro,Z','-e','POSTGRES_HOST_AUTH_METHOD=trust',PROFILE['image'],*base_args,*overrides]);started=True
+ wait_ready(name)
+ if settings_ref is not None:
+  local_settings=json.loads(sql(PLATFORM_SETTINGS_SQL,db='postgres',user='supabase_admin'))
+  setting_problems,setting_tolerated=compare_platform_settings(settings_ref,local_settings)
+  verify(not setting_problems,'platform_settings_equal_reference',{'problems':setting_problems})
+  report['platform_settings_tolerated_non_enforcing']=setting_tolerated
  verify(run(['inspect',name,'--format','{{.HostConfig.NetworkMode}}']).strip()==b'none','network_none')
  stage='restore_roles_prepare.bootstrap_identity'
  verify(sql("select rolsuper from pg_roles where rolname=current_user;",db='postgres',user='supabase_admin')=='t','bootstrap_superuser')

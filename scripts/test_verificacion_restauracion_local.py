@@ -201,6 +201,22 @@ class ApprovedExposure(unittest.TestCase):
         self.assertIn('APPROVED_OBJECT_MISSING', self.check(self.rows()[1:]))
 
 
+class PlatformSettings(unittest.TestCase):
+    def test_rules(self):
+        from verificacion_restauracion_local import compare_platform_settings, platform_setting_overrides
+        ref = {'shared_preload_libraries': 'a, b', 'supautils.policy_grants': '{"postgres":["storage.objects"]}',
+               'supautils.privileged_extensions': 'x, y', 'supautils.restrict_extension_versions': 'warn'}
+        img = {'shared_preload_libraries': 'a, b', 'supautils.policy_grants': '{"postgres":["storage.objects"]}', 'supautils.privileged_extensions': 'x'}
+        self.assertEqual(platform_setting_overrides(ref, img), [('-c', 'supautils.privileged_extensions=x, y')])
+        local = dict(img, **{'supautils.privileged_extensions': 'x, y'})
+        problems, tolerated = compare_platform_settings(ref, local)
+        self.assertEqual(problems, []); self.assertEqual([t['setting'] for t in tolerated], ['supautils.restrict_extension_versions'])
+        self.assertEqual(reasons(compare_platform_settings(ref, img)[0]), ['SETTING_DIFFERS'])
+        self.assertEqual(reasons(compare_platform_settings(dict(ref, **{'supautils.restrict_extension_versions': 'error'}), local)[0]), ['ENFORCING_SETTING_ONLY_ON_ONE_SIDE'])
+        self.assertEqual(reasons(compare_platform_settings(ref, {'supautils.restrict_extension_versions': 'warn'})[0]), ['ENFORCING_SETTING_ONLY_ON_ONE_SIDE'] * 3)
+        self.assertEqual(reasons(compare_platform_settings(ref, dict(local, **{'supautils.nuevo': 'on'}))[0]), ['ENFORCING_SETTING_ONLY_ON_ONE_SIDE'])
+
+
 def probe(rows):
     return [dict(schema='public', name=n, action=a, result=r) for n, a, r in rows]
 
@@ -506,6 +522,30 @@ create table qa_priv.secreta(id int); insert into qa_priv.secreta values (1); gr
         q(dst, "grant execute on function inv.armor(bytea) to anon;")
         self.assertEqual([d['reason'] for d in compare_acl_sets(inv_fn, strip(j(dst, fn_sql)), ('schema', 'signature'), decode)], ['ACL_ENTRIES_DIFFER'])
         self.sql(f'drop database {src}; drop database {dst};')
+
+    def test_real_image_config_loads_supautils_and_default_config_does_not(self):
+        from verificacion_restauracion_local import PLATFORM_SETTINGS_SQL, compare_platform_settings
+        img = 'docker.io/supabase/postgres@sha256:5a4314708484bec672de2c09653a5c01fb1c84a998564ac231b0325e2238ed5b'
+        out = {}
+        for mode, args in (('imagen', ['postgres', '-D', '/etc/postgresql', '-c', 'cron.launch_active_jobs=off']), ('sin_config', ['postgres'])):
+            n = 'cercly-cfg-' + mode.replace('_', '') + '-' + uuid.uuid4().hex[:6]
+            self.podman(['run', '-d', '--rm', '--pull=never', '--network', 'none', '--log-driver=none', '--name', n, '-e', 'POSTGRES_HOST_AUTH_METHOD=trust', img, *args])
+            try:
+                for _ in range(120):
+                    if subprocess.run(['podman', '--remote=false', 'exec', n, 'pg_isready', '-h', '127.0.0.1', '-U', 'supabase_admin'], capture_output=True, env=self.env).returncode == 0: break
+                    time.sleep(.5)
+                psql = lambda q: subprocess.run(['podman', '--remote=false', 'exec', '-i', n, 'psql', '-X', '-qAt', '-h', '127.0.0.1', '-U', 'supabase_admin', '-d', 'postgres', '--set=ON_ERROR_STOP=1'], input=q.encode(), capture_output=True, env=self.env)
+                out[mode] = json.loads(psql(PLATFORM_SETTINGS_SQL).stdout.decode().strip())
+                setup = psql("create schema if not exists storage; create table if not exists storage.objects(id int); alter table storage.objects owner to supabase_storage_admin; alter table storage.objects enable row level security; grant usage on schema storage to postgres; grant select on storage.objects to postgres;")
+                self.assertEqual(setup.returncode, 0, setup.stderr.decode())
+                r = psql("set role postgres; begin; create policy cercly_qa_probe on storage.objects as restrictive for update to authenticated using (true); rollback;")
+                out[mode + '_policy_ok'] = r.returncode == 0
+            finally:
+                subprocess.run(['podman', '--remote=false', 'stop', '--time', '2', n], capture_output=True, env=self.env)
+        self.assertTrue(out['imagen_policy_ok'])
+        self.assertFalse(out['sin_config_policy_ok'])
+        self.assertTrue(compare_platform_settings(out['imagen'], out['sin_config'])[0])
+        self.assertEqual(compare_platform_settings(out['imagen'], out['imagen'])[0], [])
 
     def test_real_probes_clean_fixture(self):
         probes, targets = self.probes()
