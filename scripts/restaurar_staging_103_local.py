@@ -30,7 +30,8 @@ from verificacion_restauracion_local import (STAGING_103_ALLOWED,STAGING_103_PLA
     verify_recorded_cli_statements,PRODUCTION_103_REMAINING,PRODUCTION_103_MARKER,compare_privilege_detail,
     fingerprint_breakdown_sql,data_fingerprint_sql,FINGERPRINT_EXTRA_FLOAT_DIGITS,
     plan_extension_function_owner_recovery,plan_database_acl_recovery,compare_acl_sets,check_approved_exposure,
-    PLATFORM_SETTINGS_SQL,platform_setting_overrides,compare_platform_settings)
+    PLATFORM_SETTINGS_SQL,platform_setting_overrides,compare_platform_settings,
+    PREEXISTING_COLUMNS_SQL,projected_fingerprint_sql,added_columns_nonnull_sql,compare_preexisting_data,tables_keeping_columns)
 IMAGE='public.ecr.aws/supabase/postgres@sha256:0450166354dc9c1d25f0322ac8b580774d4fb0184d2b087f6e4fe9499c66cf53'
 # Suites que dependen de migraciones EXCLUIDAS del lote; no aplican a este estado.
 EXCLUDED_SUITES={'monetizacion_difusion_test.sql':'20261126022222 excluida',
@@ -438,6 +439,8 @@ select coalesce(pg_temp.cercly_owner(),'');""")
    'force_rls_tables':sum(1 for r in exposure if r['relkind'] in ('r','p') and r['force_rls'])}
  stage='migration_rehearsal_local'
  fingerprints_before_migrations=sql_json(ALL_DATA_FINGERPRINT_SQL)
+ columns_before=sql_json(PREEXISTING_COLUMNS_SQL)
+ projected_before=sql_json('begin read only; '+projected_fingerprint_sql(columns_before)+' commit;')
  migration_log=run(['exec','-i',name,'psql','-X','-qAt','-h','127.0.0.1','-U',operator,'-d','cercly_restore','-v','ON_ERROR_STOP=1'],plan.encode()).decode()
  verify(verify_rehearsal_output(migration_log,PROFILE['marker']),'migration_plan_rehearsal_marker_exact')
  after_versions=[x['version'] for x in sql_json("select coalesce(jsonb_agg(to_jsonb(x) order by version),'[]'::jsonb) from (select version from supabase_migrations.schema_migrations) x;")]
@@ -446,7 +449,18 @@ select coalesce(pg_temp.cercly_owner(),'');""")
  verify(PROFILE['recorded'](recorded,read_base_migration),'recorded_statements_equal_base_files')
  fingerprints_after_migrations=sql_json(ALL_DATA_FINGERPRINT_SQL)
  changed=sorted(k for k in fingerprints_before_migrations if fingerprints_after_migrations.get(k)!=fingerprints_before_migrations[k])
- verify(not [k for k in changed if k.split('.')[0] in ('public','auth')],'preexisting_public_auth_data_unchanged_by_migrations',{'changed':changed})
+ columns_after=sql_json(PREEXISTING_COLUMNS_SQL)
+ present_after={(t['schema'],t['name']) for t in columns_after}
+ projected_after=sql_json('begin read only; '+projected_fingerprint_sql(tables_keeping_columns(columns_before,columns_after))+' commit;')
+ after_index={(t['schema'],t['name']):[c[0] for c in t['columns']] for t in columns_after}
+ added_nonnull={}
+ for t in columns_before:
+  k=(t['schema'],t['name'])
+  added=[c for c in after_index.get(k,[]) if c not in [x[0] for x in t['columns']]]
+  if added:added_nonnull['.'.join(k)]=int(sql('begin read only; '+added_columns_nonnull_sql(t,added)+' commit;').splitlines()[-1])
+ data_problems=compare_preexisting_data(columns_before,columns_after,projected_before,projected_after,added_nonnull)
+ verify(not data_problems,'preexisting_public_auth_data_unchanged_by_migrations',{'problems':data_problems,'changed_raw':changed})
+ report['tables_with_added_null_columns']=sorted(added_nonnull)
  report['migration_rehearsal']={'versions_after':len(after_versions),'new_tables':len(set(fingerprints_after_migrations)-set(fingerprints_before_migrations)),
    'preexisting_tables_changed_outside_public_auth':changed}
  stage='post_migration_rls'

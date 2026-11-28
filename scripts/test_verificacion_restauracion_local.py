@@ -547,6 +547,38 @@ create table qa_priv.secreta(id int); insert into qa_priv.secreta values (1); gr
         self.assertTrue(compare_platform_settings(out['imagen'], out['sin_config'])[0])
         self.assertEqual(compare_platform_settings(out['imagen'], out['imagen'])[0], [])
 
+    def test_real_preexisting_data_projection(self):
+        from verificacion_restauracion_local import (PREEXISTING_COLUMNS_SQL, projected_fingerprint_sql, added_columns_nonnull_sql,
+                                                     compare_preexisting_data)
+        db = 'proj_' + uuid.uuid4().hex[:6]
+        self.sql(f'create database {db};')
+        q = lambda text: json.loads(self.podman(['exec', '-i', self.name, 'psql', '-X', '-qAt', '-h', '127.0.0.1', '-U', 'supabase_admin', '-d', db,
+                                                  '--set=ON_ERROR_STOP=1'], text.encode()).decode().strip().splitlines()[-1]) if text.strip().startswith(('select', 'begin', 'set')) else \
+            self.podman(['exec', '-i', self.name, 'psql', '-X', '-qAt', '-h', '127.0.0.1', '-U', 'supabase_admin', '-d', db, '--set=ON_ERROR_STOP=1'], text.encode())
+        def scenario(change):
+            q("drop table if exists public.p; create table public.p(id int, v float8, t text); insert into public.p values (1, 0.1::float8+0.2::float8, 'a'), (2, -0.5817653, null);")
+            cols = q(PREEXISTING_COLUMNS_SQL); before = q('begin; ' + projected_fingerprint_sql(cols) + ' commit;')
+            q(change)
+            after_cols = q(PREEXISTING_COLUMNS_SQL)
+            names = {(t['schema'], t['name']) for t in after_cols}
+            from verificacion_restauracion_local import tables_keeping_columns
+            after = q('begin; ' + projected_fingerprint_sql(tables_keeping_columns(cols, after_cols)) + ' commit;')
+            idx = {(t['schema'], t['name']): [c[0] for c in t['columns']] for t in after_cols}
+            nonnull = {}
+            for t in cols:
+                added = [c for c in idx.get((t['schema'], t['name']), []) if c not in [x[0] for x in t['columns']]]
+                if added: nonnull[t['schema'] + '.' + t['name']] = q(added_columns_nonnull_sql(t, added))
+            return reasons(compare_preexisting_data(cols, after_cols, before, after, nonnull))
+        self.assertEqual(scenario('alter table public.p add column nueva timestamptz, add column otra bytea;'), [])
+        self.assertEqual(scenario("alter table public.p add column bandera boolean not null default false;"), ['ADDED_COLUMNS_POPULATED_IN_EXISTING_ROWS'])
+        self.assertEqual(scenario("update public.p set v = 0.3 where id = 1;"), ['PREEXISTING_VALUES_OR_ROWS_CHANGED'])
+        self.assertEqual(scenario("delete from public.p where id = 2;"), ['PREEXISTING_VALUES_OR_ROWS_CHANGED'])
+        self.assertEqual(scenario("insert into public.p values (3, 1, 'c');"), ['PREEXISTING_VALUES_OR_ROWS_CHANGED'])
+        self.assertEqual(scenario("alter table public.p drop column t;"), ['PREEXISTING_COLUMNS_CHANGED'])
+        self.assertEqual(scenario("alter table public.p alter column v type numeric;"), ['PREEXISTING_COLUMNS_CHANGED'])
+        self.assertEqual(scenario("drop table public.p;"), ['TABLE_REMOVED'])
+        self.sql(f'drop database {db};')
+
     def test_real_probes_clean_fixture(self):
         probes, targets = self.probes()
         exposure = self.qa(self.sql_json(EXPOSURE_SQL))

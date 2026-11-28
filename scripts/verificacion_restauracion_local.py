@@ -700,3 +700,51 @@ def compare_platform_settings(reference, local):
         else:
             problems.append({'setting': k, 'reason': 'ENFORCING_SETTING_ONLY_ON_ONE_SIDE'})
     return problems, tolerated
+
+
+PREEXISTING_COLUMNS_SQL = """select coalesce(jsonb_agg(to_jsonb(x) order by x.schema,x.name),'[]'::jsonb) from (
+ select n.nspname schema,c.relname name,jsonb_agg(jsonb_build_array(a.attname,format_type(a.atttypid,a.atttypmod)) order by a.attnum) columns
+ from pg_catalog.pg_class c join pg_catalog.pg_namespace n on n.oid=c.relnamespace join pg_catalog.pg_attribute a on a.attrelid=c.oid
+ where c.relkind in ('r','p') and n.nspname in ('public','auth') and a.attnum>0 and not a.attisdropped group by 1,2) x;"""
+
+
+def projected_fingerprint_sql(tables):
+    """Huella exacta (efd=3) de cada tabla sobre una lista FIJA de columnas: count + md5."""
+    parts = []
+    for t in tables:
+        rel = _ident(t['schema']) + '.' + _ident(t['name'])
+        cols = ','.join(literal(c) + ',x.' + _ident(c) for c, _ in t['columns'])
+        parts.append(literal(t['schema'] + '.' + t['name']) + ",(select jsonb_build_object('count',count(*),'md5',md5(coalesce(string_agg(j::text,E'\\n' order by j::text collate \"C\"),''))) "
+                     f"from (select jsonb_build_object({cols}) j from {rel} x) y)")
+    return 'set local extra_float_digits=3; select jsonb_build_object(' + ','.join(parts) + ');' if parts else "select '{}'::jsonb;"
+
+
+def added_columns_nonnull_sql(table, added):
+    rel = _ident(table['schema']) + '.' + _ident(table['name'])
+    cond = ' or '.join(_ident(c) + ' is not null' for c in added)
+    return f"select count(*) from {rel} where {cond};"
+
+
+def compare_preexisting_data(before_columns, after_columns, before_fp, after_fp, added_nonnull):
+    """before_columns/after_columns: PREEXISTING_COLUMNS_SQL; *_fp: projected_fingerprint_sql sobre before_columns.
+    added_nonnull: {tabla: filas con alguna columna añadida no nula}."""
+    problems = []
+    b = {(t['schema'], t['name']): [tuple(c) for c in t['columns']] for t in before_columns}
+    a = {(t['schema'], t['name']): [tuple(c) for c in t['columns']] for t in after_columns}
+    for key in sorted(b):
+        label = '.'.join(key)
+        if key not in a:
+            problems.append({'table': label, 'reason': 'TABLE_REMOVED'}); continue
+        if a[key][:len(b[key])] != b[key] or not set(b[key]) <= set(a[key]):
+            problems.append({'table': label, 'reason': 'PREEXISTING_COLUMNS_CHANGED'}); continue
+        if before_fp.get(label) != after_fp.get(label):
+            problems.append({'table': label, 'reason': 'PREEXISTING_VALUES_OR_ROWS_CHANGED'})
+        if added_nonnull.get(label, 0):
+            problems.append({'table': label, 'reason': 'ADDED_COLUMNS_POPULATED_IN_EXISTING_ROWS'})
+    return problems
+
+
+def tables_keeping_columns(before_columns, after_columns):
+    """Tablas cuyo conjunto de columnas preexistentes (nombre y tipo) sigue presente."""
+    after = {(t['schema'], t['name']): {tuple(c) for c in t['columns']} for t in after_columns}
+    return [t for t in before_columns if (t['schema'], t['name']) in after and {tuple(c) for c in t['columns']} <= after[(t['schema'], t['name'])]]
