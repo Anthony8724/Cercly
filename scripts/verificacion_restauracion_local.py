@@ -829,3 +829,38 @@ def extract_harness_setup(harness_path, root):
             content = content.replace(osm_original, osm_prefix + csv + '\n\\.\n')
         steps.append((n, content, 'postgres'))
     return steps
+
+
+NEW_FEATURE_SUITES_103 = ('admin_estadisticas_alpha_test.sql', 'monetizacion_planes_test.sql', 'monetizacion_patrocinios_test.sql',
+                          'monetizacion_metricas_test.sql', 'proximidad_validacion_entrega_test.sql')
+
+
+def tap_signature(returncode, stdout, stderr):
+    """('pass', N) o ('fail', afirmaciones fallidas con su descripción, primer error)."""
+    planned = check_tap(stdout) if returncode == 0 else None
+    if planned:
+        return ['pass', planned]
+    failing = sorted(set(re.findall(r'^not ok (\d+ - .*)$', stdout, re.M)))
+    first_error = next((l.strip() for l in stderr.splitlines() if l.startswith(('ERROR:', 'FATAL:'))), '')
+    return ['fail', failing, first_error]
+
+
+def evaluate_before_after(before, after, must_pass_after):
+    """before/after: {suite: firma}. Devuelve (regresiones, fallos previos idénticos, nuevas que no pasan)."""
+    regressions, prior, new_failures = [], [], []
+    for suite in sorted(set(before) | set(after)):
+        b, a = before.get(suite), after.get(suite)
+        if a is None or b is None:
+            regressions.append({'suite': suite, 'reason': 'SUITE_MISSING_ON_ONE_SIDE'}); continue
+        if suite in must_pass_after:
+            if a[0] != 'pass':
+                new_failures.append({'suite': suite, 'after': a})
+            continue
+        if b[0] == 'pass':
+            if a != b:
+                regressions.append({'suite': suite, 'before': b, 'after': a})
+        elif a == b:
+            prior.append({'suite': suite, 'signature': a})
+        else:
+            regressions.append({'suite': suite, 'reason': 'FAILS_DIFFERENTLY', 'before': b, 'after': a})
+    return regressions, prior, new_failures

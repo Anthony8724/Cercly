@@ -344,6 +344,26 @@ class HarnessSetupExtraction(unittest.TestCase):
             os.unlink(f.name)
 
 
+class BeforeAfterSuites(unittest.TestCase):
+    def test_signature(self):
+        from verificacion_restauracion_local import tap_signature
+        self.assertEqual(tap_signature(0, '1..2\nok 1 - a\nok 2 - b\n', ''), ['pass', 2])
+        self.assertEqual(tap_signature(3, 'ok 1 - a\nnot ok 2 - b\n', 'ERROR:  Sesión no vigente\nCONTEXT: x'), ['fail', ['2 - b'], 'ERROR:  Sesión no vigente'])
+
+    def test_rules(self):
+        from verificacion_restauracion_local import evaluate_before_after
+        P = lambda n: ['pass', n]; F = lambda *e: ['fail', list(e), 'ERROR: x']
+        before = {'a': P(5), 'b': F('2 - y'), 'n': F('1 - z'), 'c': P(3)}
+        ok_after = {'a': P(5), 'b': F('2 - y'), 'n': P(7), 'c': P(3)}
+        r, prior, new = evaluate_before_after(before, ok_after, ('n',))
+        self.assertEqual((r, [x['suite'] for x in prior], new), ([], ['b'], []))
+        self.assertEqual(len(evaluate_before_after(before, dict(ok_after, a=F('1 - q')), ('n',))[0]), 1)   # regresión
+        self.assertEqual(len(evaluate_before_after(before, dict(ok_after, a=P(4)), ('n',))[0]), 1)         # distinto número
+        self.assertEqual(evaluate_before_after(before, dict(ok_after, b=F('3 - w')), ('n',))[0][0]['reason'], 'FAILS_DIFFERENTLY')
+        self.assertEqual(len(evaluate_before_after(before, dict(ok_after, n=F('1 - z')), ('n',))[2]), 1)   # nueva no pasa
+        self.assertEqual(evaluate_before_after(before, {k: v for k, v in ok_after.items() if k != 'c'}, ('n',))[0][0]['reason'], 'SUITE_MISSING_ON_ONE_SIDE')
+
+
 class PlanAgainstRepository(unittest.TestCase):
     def test_closed_plan_reconstructs_from_base(self):
         git = lambda *a: subprocess.run(['git', '-C', str(ROOT), *a], capture_output=True, text=True, check=True).stdout

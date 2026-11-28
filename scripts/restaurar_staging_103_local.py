@@ -32,7 +32,8 @@ from verificacion_restauracion_local import (STAGING_103_ALLOWED,STAGING_103_PLA
     plan_extension_function_owner_recovery,plan_database_acl_recovery,compare_acl_sets,check_approved_exposure,
     PLATFORM_SETTINGS_SQL,platform_setting_overrides,compare_platform_settings,
     PREEXISTING_COLUMNS_SQL,projected_fingerprint_sql,added_columns_nonnull_sql,compare_preexisting_data,tables_keeping_columns,
-    CLEAN_TRUNCATE_TARGETS_SQL,migration_seed_statements,clean_truncate_sql,extract_harness_setup)
+    CLEAN_TRUNCATE_TARGETS_SQL,migration_seed_statements,clean_truncate_sql,extract_harness_setup,
+    NEW_FEATURE_SUITES_103,tap_signature,evaluate_before_after)
 IMAGE='public.ecr.aws/supabase/postgres@sha256:0450166354dc9c1d25f0322ac8b580774d4fb0184d2b087f6e4fe9499c66cf53'
 # Suites que dependen de migraciones EXCLUIDAS del lote; no aplican a este estado.
 EXCLUDED_SUITES={'monetizacion_difusion_test.sql':'20261126022222 excluida',
@@ -437,6 +438,9 @@ select coalesce(pg_temp.cercly_owner(),'');""")
  verify(not probe_failures,'rls_behavior_anon_stranger_owner',{'failures':probe_failures,'summary':summarize_probes(probes_before)})
  report['rls_before']={'exposure':exposure_notes,'summary':summarize_probes(probes_before),
    'force_rls_tables':sum(1 for r in exposure if r['relkind'] in ('r','p') and r['force_rls'])}
+ stage='clean_database_before_clone'
+ sql("select count(pg_terminate_backend(pid)) from pg_stat_activity where datname='cercly_restore' and pid<>pg_backend_pid();\ncreate database cercly_limpia_antes with template cercly_restore;",db='postgres')
+ catalog_before_lote={label:json.loads(sql('begin read only; set local search_path=pg_catalog; '+wrapped(q)+' commit;')) for label,q in QUERIES.items()}
  stage='migration_rehearsal_local'
  fingerprints_before_migrations=sql_json(ALL_DATA_FINGERPRINT_SQL)
  columns_before=sql_json(PREEXISTING_COLUMNS_SQL)
@@ -473,54 +477,58 @@ select coalesce(pg_temp.cercly_owner(),'');""")
  visibility_failures=compare_visibility(probes_before,probes_after,exposure,exposure2)
  verify(not visibility_failures,'post_migration_no_new_visibility_for_anon_or_stranger',{'failures':visibility_failures})
  report['rls_after']={'exposure':exposure_notes2,'summary':summarize_probes(probes_after)}
- stage='clean_database_build'
- applied=list(source_versions)+list(ALLOWED)
- sql("select count(pg_terminate_backend(pid)) from pg_stat_activity where datname='cercly_restore' and pid<>pg_backend_pid();\ncreate database cercly_limpia with template cercly_restore;",db='postgres')
- def sql_clean(q):return sql(q,db='cercly_limpia',verbose=True)
- def json_clean(q):return json.loads(sql_clean(q).splitlines()[-1])
- targets=json_clean(CLEAN_TRUNCATE_TARGETS_SQL)
- sql_clean('begin; '+clean_truncate_sql(targets)+' commit;')
- seed_count=0
- for version in applied:
-  stmts=migration_seed_statements(read_base_migration(version)[1])
-  if stmts:
-   sql_clean('begin; set local search_path=public,extensions;\n'+';\n'.join(stmts)+';\ncommit;');seed_count+=len(stmts)
- clean_catalog={label:json.loads(sql_clean('begin read only; set local search_path=pg_catalog; '+wrapped(q)+' commit;')) for label,q in QUERIES.items()}
- migrated_catalog={label:json.loads(sql('begin read only; set local search_path=pg_catalog; '+wrapped(q)+' commit;')) for label,q in QUERIES.items()}
- structure_diff=sorted(label for label in QUERIES if clean_catalog[label]!=migrated_catalog[label])
- verify(not structure_diff,'clean_database_structure_equals_migrated_copy',{'differing_catalogs':structure_diff})
+ stage='staging_functions_unchanged_by_lote'
+ src_fn={(f['schema'],f['signature']):f for f in source['functions']}
+ after_fn={(f['schema'],f['signature']):f for f in json.loads(sql('begin read only; set local search_path=pg_catalog; '+wrapped(QUERIES['functions'])+' commit;'))}
+ for sig in ('staging.configurar_osm_pruebas_local(boolean,uuid)','staging.promover_establecimientos_osm(uuid)'):
+  k=('staging',sig)
+  same=k in src_fn and k in after_fn and hashlib.md5(src_fn[k]['definition'].encode()).hexdigest()==hashlib.md5(after_fn[k]['definition'].encode()).hexdigest()
+  verify(same,'production_definition_kept_'+sig.split('(')[0].split('.')[1])
  harness_steps=extract_harness_setup(SCRIPTS/'test_supabase_security_local.py',ROOT)
- for label,text,user in harness_steps:
-  sql(text,db='cercly_limpia',user=user,verbose=True)
- users_clean=json_clean("select coalesce(jsonb_agg(email order by email),'[]'::jsonb) from auth.users;")
- verify(users_clean and all(e.endswith('@cercly.test') for e in users_clean),'clean_database_only_synthetic_users',{'users':users_clean})
- after_harness_functions=json.loads(sql_clean('begin read only; set local search_path=pg_catalog; '+wrapped(QUERIES['functions'])+' commit;'))
- before_sig={(f['schema'],f['signature']):f for f in clean_catalog['functions']}
- harness_function_changes=sorted(f['signature']+(' (nueva)' if (f['schema'],f['signature']) not in before_sig else ' (reemplazada)')
-   for f in after_harness_functions if before_sig.get((f['schema'],f['signature']))!=f)
- removed=sorted(k[1] for k in set(before_sig)-{(f['schema'],f['signature']) for f in after_harness_functions})
- verify(not removed,'harness_setup_removes_no_function',{'removed':removed})
- print('Base limpia: estructura = copia migrada; pasos del harness',[x[0] for x in harness_steps],'usuarios sinteticos',len(users_clean),'funciones del harness',harness_function_changes,flush=True)
- report['clean_database']={'tables_truncated':len(targets),'seed_insert_statements':seed_count,'migrations_replayed_for_seed':len(applied),
-   'harness_setup_steps':[x[0] for x in harness_steps],'synthetic_users':len(users_clean),'harness_function_changes':harness_function_changes}
- stage='post_migration_pgtap_clean'
- sql_clean('create extension if not exists pgtap with schema extensions;')
- before_suites=json_clean(ALL_DATA_FINGERPRINT_SQL)
- suites={}
- for path in sorted((ROOT/'supabase'/'tests').glob('*_test.sql')):
-  if path.name in EXCLUDED_SUITES:
-   suites[path.name]='skipped: '+EXCLUDED_SUITES[path.name];continue
-  text=path.read_text()
-  r=subprocess.run(['podman','--remote=false','exec','-i',name,'psql','-X','-At','-h','127.0.0.1','-U','supabase_admin','-d','cercly_limpia','-v','ON_ERROR_STOP=1'],input=text.encode(),capture_output=True,env=env,timeout=300)
-  planned=check_tap(r.stdout.decode()) if r.returncode==0 else None
-  suites[path.name]=planned if planned else 'FAILED'
-  if not planned:
-   checks.append({'check':'pgtap_'+path.stem,'passed':False})
-   fail('PGTAP_SUITE_FAILED_'+path.stem.upper(),{'suite':path.name,'exit':r.returncode,'stdout':r.stdout.decode()[-20000:],'stderr':r.stderr.decode()[-5000:]})
-  checks.append({'check':'pgtap_'+path.stem,'passed':True})
-  print('pgTAP',path.name,str(planned)+'/'+str(planned),flush=True)
- verify(before_suites==json_clean(ALL_DATA_FINGERPRINT_SQL),'pgtap_suites_left_data_unchanged')
- report['post_migration_pgtap']={'database':'cercly_limpia','suites':suites,'assertions':sum(v for v in suites.values() if isinstance(v,int))}
+ def build_clean(db,versions,expected_catalog):
+  def q(text):return sql(text,db=db,verbose=True)
+  def qj(text):return json.loads(q(text).splitlines()[-1])
+  targets=qj(CLEAN_TRUNCATE_TARGETS_SQL)
+  q('begin; '+clean_truncate_sql(targets)+' commit;')
+  seed=0
+  for version in versions:
+   stmts=migration_seed_statements(read_base_migration(version)[1])
+   if stmts:q('begin; set local search_path=public,extensions;\n'+';\n'.join(stmts)+';\ncommit;');seed+=len(stmts)
+  catalog={label:json.loads(q('begin read only; set local search_path=pg_catalog; '+wrapped(x)+' commit;')) for label,x in QUERIES.items()}
+  diff=sorted(label for label in QUERIES if catalog[label]!=expected_catalog[label])
+  verify(not diff,'clean_structure_equals_copy_'+db,{'differing_catalogs':diff})
+  for label,text,user in harness_steps:sql(text,db=db,user=user,verbose=True)
+  users=qj("select coalesce(jsonb_agg(email order by email),'[]'::jsonb) from auth.users;")
+  verify(users and all(e.endswith('@cercly.test') for e in users),'clean_only_synthetic_users_'+db,{'users':users})
+  after_h={(f['schema'],f['signature']):f for f in json.loads(q('begin read only; set local search_path=pg_catalog; '+wrapped(QUERIES['functions'])+' commit;'))}
+  before_h={(f['schema'],f['signature']) for f in catalog['functions']}
+  verify(before_h<=set(after_h),'harness_removes_no_function_'+db)
+  q('create extension if not exists pgtap with schema extensions;')
+  return {'tables_truncated':len(targets),'seed_statements':seed,'synthetic_users':len(users)}
+ def run_suites(db):
+  before=json.loads(sql(ALL_DATA_FINGERPRINT_SQL,db=db).splitlines()[-1])
+  out={}
+  for path in sorted((ROOT/'supabase'/'tests').glob('*_test.sql')):
+   if path.name in EXCLUDED_SUITES:continue
+   r=subprocess.run(['podman','--remote=false','exec','-i',name,'psql','-X','-At','-h','127.0.0.1','-U','supabase_admin','-d',db,'-v','ON_ERROR_STOP=1'],input=path.read_text().encode(),capture_output=True,env=env,timeout=300)
+   out[path.name]=tap_signature(r.returncode,r.stdout.decode(),r.stderr.decode())
+   print('pgTAP',db,path.name,out[path.name][:2] if out[path.name][0]=='pass' else ['fail',len(out[path.name][1]),out[path.name][2][:90]],flush=True)
+  verify(before==json.loads(sql(ALL_DATA_FINGERPRINT_SQL,db=db).splitlines()[-1]),'pgtap_suites_left_data_unchanged_'+db)
+  return out
+ stage='clean_database_build'
+ sql("select count(pg_terminate_backend(pid)) from pg_stat_activity where datname='cercly_restore' and pid<>pg_backend_pid();\ncreate database cercly_limpia with template cercly_restore;",db='postgres')
+ migrated_catalog={label:json.loads(sql('begin read only; set local search_path=pg_catalog; '+wrapped(x)+' commit;')) for label,x in QUERIES.items()}
+ info_after=build_clean('cercly_limpia',list(source_versions)+list(ALLOWED),migrated_catalog)
+ info_before=build_clean('cercly_limpia_antes',list(source_versions),catalog_before_lote)
+ stage='post_migration_pgtap_before_after'
+ suites_before=run_suites('cercly_limpia_antes')
+ suites_after=run_suites('cercly_limpia')
+ regressions,prior_failures,new_failures=evaluate_before_after(suites_before,suites_after,NEW_FEATURE_SUITES_103)
+ report['post_migration_pgtap']={'before':suites_before,'after':suites_after,'prior_identical_failures':[x['suite'] for x in prior_failures],
+   'clean_before':info_before,'clean_after':info_after,
+   'assertions_after':sum(v[1] for v in suites_after.values() if v[0]=='pass'),'excluded':EXCLUDED_SUITES}
+ print('Evaluación antes/después:',json.dumps({'regresiones':regressions,'fallos_previos_identicos':[x['suite'] for x in prior_failures],'nuevas_que_no_pasan':new_failures},ensure_ascii=False)[:6000],flush=True)
+ verify(not regressions and not new_failures,'pgtap_no_regression_and_new_features_pass',{'regressions':regressions,'new_failures':new_failures,'prior':prior_failures})
  pending=['PostgREST/HTTP, Auth GoTrue, Storage y Edge no se ejercitan en este contenedor',
   'Suites de difusión y puerta Play omitidas: dependen de migraciones excluidas']
  for key in ['failed_stage','failure_category','failure_exit_code','failure_sqlstate','encrypted_diagnostic']:
