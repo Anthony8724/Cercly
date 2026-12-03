@@ -53,6 +53,8 @@ TOC_OBLIGATORIO = (
 
 
 PRODUCCION_REF = "aimubazregckmjchnszf"
+# Misma imagen local que scripts/sql_local_pg/suites_supabase_pg17.sh (PostgreSQL 17.11).
+IMAGEN_PG = "public.ecr.aws/supabase/postgres@sha256:0450166354dc9c1d25f0322ac8b580774d4fb0184d2b087f6e4fe9499c66cf53"
 
 
 class ErrorSeguro(Exception):
@@ -204,25 +206,58 @@ def main() -> None:
         print(json.dumps(informe, indent=2, ensure_ascii=False))
         sys.exit(1)
 
-    # 0. Versión mayor de pg_dump frente al servidor ------------------------------
-    version_local = subprocess.run(["pg_dump", "--version"], capture_output=True, text=True).stdout
-    mayor_local = int(re.search(r"(\d+)\.\d+", version_local).group(1))
+    # 0. Versión del servidor (misma conexión de solo lectura) -------------------
+    # El volcado usa el pg_dump de la imagen supabase/postgres local (17.11) en un
+    # contenedor efímero; solo se continúa si el servidor es 17.x.
+    imagen = os.environ.get("CERCLY_PG_IMAGEN", IMAGEN_PG)
+    vd = subprocess.run(["podman", "--remote=false", "run", "--rm", "--pull=never", "--network", "none",
+                         "--entrypoint", "pg_dump", imagen, "--version"], capture_output=True, text=True)
+    m = re.search(r"(\d+)\.(\d+)", vd.stdout)
+    if vd.returncode or not m:
+        terminar("no se pudo leer la versión de pg_dump de la imagen local")
+    mayor_pg_dump = int(m.group(1))
     servidor = carpeta / "servidor.txt"
-    if not ejecutar("servidor", ["psql", "-X", "-w", "-qAt", "-v", "ON_ERROR_STOP=1", "-c",
-                                 "begin read only; select current_setting('server_version_num'), "
-                                 "current_setting('transaction_read_only'); rollback;"], salida=servidor, limite=60):
+    if not ejecutar("servidor", ["psql", "-X", "-w", "-qAt", "-v", "ON_ERROR_STOP=1",
+                                 "-c", "begin read only", "-c", "show server_version",
+                                 "-c", "show transaction_read_only", "-c", "rollback"],
+                    salida=servidor, limite=60):
         informe["conexion"] = "ERROR: " + (carpeta / "servidor.stderr").read_text().strip()[:300]
-        terminar("no se pudo conectar en solo lectura")
-    num, solo_lectura = servidor.read_text().strip().split("|")
-    mayor_servidor = int(num) // 10000
-    informe["version"] = {"pg_dump_local": version_local.strip(), "servidor_num": num,
-                          "mayor_local": mayor_local, "mayor_servidor": mayor_servidor,
+        terminar("no se pudo conectar en solo lectura (un único intento; no se reintenta)")
+    lineas = [l.strip() for l in servidor.read_text().splitlines() if l.strip()]
+    version_servidor, solo_lectura = lineas[0], lineas[1]
+    mayor_servidor = int(re.match(r"(\d+)", version_servidor).group(1))
+    informe["version"] = {"servidor": version_servidor, "pg_dump_contenedor": vd.stdout.strip(),
+                          "mayor_servidor": mayor_servidor, "mayor_pg_dump": mayor_pg_dump,
                           "sesion_solo_lectura": solo_lectura}
     if solo_lectura != "on":
         terminar("la sesión no quedó en solo lectura")
-    prueba_local = bool(os.environ.get("CERCLY_RESPALDO_BASE")) and os.environ.get("CERCLY_PRUEBA_IGNORAR_VERSION") == "1"
-    if mayor_local != mayor_servidor and not prueba_local:
+    if mayor_servidor != 17:
+        terminar("el servidor no es 17.x: autorizado solo el pg_dump 17 de la imagen local")
+    if mayor_pg_dump != mayor_servidor:
         terminar("la versión mayor de pg_dump no coincide con la del servidor")
+
+    def volcar_en_contenedor(nombre: str, programa: str, argumentos: list[str]) -> bool:
+        """pg_dump/pg_dumpall 17 en un contenedor efímero.
+
+        - --rm y red de salida solo durante este proceso;
+        - la conexión llega por variables PG* con «-e NOMBRE» sin valor (podman
+          las toma de su propio entorno): nada visible en ps ni en la salida;
+        - solo se monta la carpeta privada del respaldo;
+        - sistema de archivos de solo lectura, sin capacidades.
+        """
+        variables = ["PGHOST", "PGPORT", "PGUSER", "PGPASSWORD", "PGDATABASE", "PGSSLMODE",
+                     "PGAPPNAME", "PGOPTIONS", "PGCONNECT_TIMEOUT"]
+        args = ["podman", "--remote=false", "run", "--rm", "--pull=never",
+                "--read-only", "--tmpfs", "/tmp", "--cap-drop", "all",
+                "--security-opt", "no-new-privileges", "--user", "0:0",
+                "-v", f"{carpeta}:/respaldo:Z", "--entrypoint", programa]
+        if os.environ.get("CERCLY_RESPALDO_BASE") and os.environ.get("CERCLY_PRUEBA_RED_HOST") == "1":
+            args += ["--network", "host"]  # solo prueba local: alcanzar 127.0.0.1 del anfitrión
+        for v in variables:
+            if v in entorno:
+                args += ["-e", v]
+        args += [imagen, "-w", *argumentos]
+        return ejecutar(nombre, args, limite=3600)
 
     # 1. Historial --------------------------------------------------------------
     historial = carpeta / "historial.txt"
@@ -244,9 +279,14 @@ def main() -> None:
     # 2. Respaldo ---------------------------------------------------------------
     volcado = carpeta / "staging-database.dump"
     roles = carpeta / "staging-roles-no-passwords.sql"
-    informe["pg_dump"] = "PASS" if ejecutar("pg_dump", ["pg_dump", "-w", "--format=custom"], salida=volcado) else "ERROR"
-    informe["pg_dumpall_roles"] = "PASS" if ejecutar(
-        "pg_dumpall_roles", ["pg_dumpall", "-w", "--roles-only", "--no-role-passwords"], salida=roles) else "ERROR"
+    informe["pg_dump"] = "PASS" if volcar_en_contenedor(
+        "pg_dump", "pg_dump", ["--format=custom", "--file=/respaldo/" + volcado.name]) else "ERROR"
+    informe["pg_dumpall_roles"] = "PASS" if volcar_en_contenedor(
+        "pg_dumpall_roles", "pg_dumpall", ["--roles-only", "--no-role-passwords",
+                                           "--file=/respaldo/" + roles.name]) else "ERROR"
+    for f in (volcado, roles):
+        if f.exists():
+            os.chmod(f, 0o600)
     listado = ""
     if informe["pg_dump"] == "PASS":
         toc = carpeta / "staging-database.toc.txt"
