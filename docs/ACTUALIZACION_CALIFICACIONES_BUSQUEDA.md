@@ -562,8 +562,12 @@ Revisado sobre `c743df5` (`lib/features/ugc/ugc_service.dart` y
   Detalle en `DESPLIEGUE_BLOQUE8_STAGING.md`, apartado 10.
 - **Corrección de pruebas:** las 3 suites nuevas fijan `auth.sessions.created_at`, que
   en GoTrue no tiene valor por defecto.
-- **Pendiente:** autorización de la fase 2a. Nada escrito en Staging; nada en
-  Producción.
+- **Fases 2a y 2b aplicadas en Staging el 03/12 (12:52 UTC).**
+  - 54 migraciones, comprobaciones idénticas al ensayo, prueba HTTP correcta y
+    `vacuum (analyze)` hecho.
+  - Detalle y rendimiento en `DESPLIEGUE_BLOQUE8_STAGING.md`, apartado 10.9.
+- **Pendiente:** QA funcional con un build de Staging y la comprobación de la 1.0.3
+  contra Staging. Nada en Producción.
 
 ## Checklist del Bloque 8 (acumulado)
 

@@ -1,10 +1,9 @@
 # Bloque 8. Paquete de despliegue en Staging (calificaciones, buscador v2 y productos)
 
 Estado (03/12/2026):
-- **Fase 1 (solo lectura) ejecutada en Staging.** Staging tiene **41** migraciones, no 51.
-- **Fases 2a (41 → 51) y 2b (51 → 54): preparadas y ensayadas en local** sobre el
-  respaldo real de Staging (apartado 10). **No se ha escrito nada en Staging.** Nada en
-  Producción.
+- **Staging tiene 54 migraciones:** fases 2a (41 → 51) y 2b (51 → 54) aplicadas a las
+  12:52 UTC, con todas las comprobaciones idénticas al ensayo (apartado 10.9).
+- Nada en Producción.
 
 Cada paso remoto de este documento espera la autorización expresa del titular.
 Producción necesita un paquete aparte, después de validar Staging.
@@ -688,6 +687,53 @@ intento de conexión falló al **resolver por DNS el nombre del pooler**:
 
 **No se abrió sesión, no se aplicó nada y no se reintentó.** Staging sigue en 41.
 Registro: `~/RespaldosPrivados/Cercly/STAGING/20261203T124731Z-bloque8-fase2/`.
+
+### 10.9 Ejecución del 03/12, 12:51 UTC: fases 2a y 2b aplicadas
+
+Reintento autorizado por el titular, con un único intento de conexión. Registro:
+`~/RespaldosPrivados/Cercly/STAGING/20261203T125152Z-bloque8-fase2/`.
+
+| Paso | Resultado | Frente a la fase 1 o el ensayo |
+|---|---|---|
+| Guardas | No es Producción; los refs coinciden | — |
+| Huellas de los planes | `ac8c9e81…` y `1220742e…` | Iguales al ensayo |
+| Servidor | 17.11 | Igual |
+| Historial previo | 41, idéntico al esperado | Igual a la fase 1 |
+| Comprobaciones «antes» | Historial, extensiones, objetos, denuncias, volumen (13 establecimientos, 4 promociones) y FK | **Idénticas a la fase 1** (salvo el tamaño en disco, que no se compara) |
+| Plan 2a | `CERCly_51_PASS` en 22,9 s, una transacción, como `postgres` por el pooler | Igual |
+| Comprobaciones tras 2a | 51 / `20261128145952` / 0 / 0; 0 FK privadas sin reconocer; `revision_global = false`; objetos del Bloque 8 ausentes | **Idénticas al ensayo** |
+| Lote 1.0.3 | `btree_gist` y `pg_cron`; `cercly_comercial_privado`; sin `cercly_difusion_privado`; `cercly_actualizacion_103()`; `admin_usuarios_activos_detalle`; trabajo `cercly-retencion-metricas` (1 trabajo en total) | Todo presente |
+| Plan 2b | `CERCLY_BLOQUE8_54_PASS` en 13,9 s | Igual |
+| Comprobaciones del apartado 9 | 54 / `20261203150000` / 3 / 0; `pg_trgm` y `unaccent` en `extensions`; 5 índices válidos; RLS en las 6 tablas; permisos de `anon` y `authenticated` como se esperaba; denuncias con `oferta`; 0 FK sin reconocer; `revision_global = false`; humo `anon`: 0 resultados para «farmacia» y 1 sugerencia para «far» | **Idénticas al ensayo** |
+| Historial final | 54; las 4 de Billing y difusión y `20261202230000` siguen fuera | — |
+| Prueba HTTP | 406 `PGRST106`, «Invalid schema: cercly_busqueda» | Correcto |
+| `vacuum (analyze)` | `establecimientos`, `promociones` y `ofertas_establecimiento`: ok | — |
+
+**Rendimiento en Staging.** Medido como `anon` en una transacción de solo lectura, con
+`EXPLAIN ANALYZE` 7 veces por consulta (incluida la primera, en frío). Es tiempo de
+servidor, sin red ni PostgREST.
+
+Volumen: 13 establecimientos (2 públicos), 4 promociones activas y 0 ofertas.
+
+| Consulta | Mediana | Mín. a máx. | Filas |
+|---|---|---|---|
+| v2 «farmacia» con ubicación | 26,3 ms | 23,9 a 30,2 | 0 |
+| v2 «farmacia» sin ubicación | 26,2 ms | 23,7 a 28,6 | 0 |
+| v2 «hamburguesas» con ubicación | 24,7 ms | 23,9 a 28,6 | 0 |
+| v2 «Hamburgesa» (error ortográfico) | 24,6 ms | 23,6 a 27,7 | 0 |
+| v2 «cortarme el pelo» | 26,0 ms | 25,3 a 29,3 | 0 |
+| v2 «xyzzyqq» sin resultados | 22,8 ms | 22,7 a 23,6 | 0 |
+| v2 listado sin texto, 5 km | 3,5 ms | 3,5 a 96,4 (la primera, en frío) | 2 |
+| v2 listado sin texto ni ubicación | 3,7 ms | 3,4 a 4,3 | 2 |
+| Antiguo cercanos «hamburguesa», 5 km | 4,4 ms | 1,7 a 9,4 | 0 |
+| Sugerencias «far» | 8,1 ms | 7,9 a 9,4 | 1 |
+
+Con texto, el coste es casi fijo, de unos 23 a 26 ms, aunque haya pocas fichas: lo
+dominan el análisis de la consulta y los sinónimos, no el volumen. No se extrapola a
+volúmenes mayores; para eso están las mediciones locales de `BUSQUEDA_V2.md`.
+
+**Pendiente del apartado 9:** la prueba funcional con un build de Staging y la
+comprobación de la app 1.0.3 (puntos 6 y 7).
 
 ## Autorizaciones que se piden
 
