@@ -150,7 +150,8 @@ def entorno_conexion() -> tuple[dict[str, str], list[str]]:
 def tapar(texto: str, sensibles: list[str]) -> str:
     for s in sensibles:
         texto = texto.replace(s, "<oculto>")
-    return texto
+    # Direcciones IP resueltas del host (los mensajes de libpq las incluyen).
+    return re.sub(r"\b\d{1,3}(?:\.\d{1,3}){3}\b", "<ip>", texto)
 
 
 def sha256(ruta: Path) -> str:
