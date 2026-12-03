@@ -1,6 +1,8 @@
 import 'dart:convert';
 
 import 'package:cercly/features/administracion/screens/panel_administrador_screen.dart';
+import 'package:cercly/features/calificaciones/models/calificacion_models.dart';
+import 'package:cercly/features/calificaciones/services/calificacion_service.dart';
 import 'package:cercly/sky/sky_theme.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -11,6 +13,40 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 
 import 'establecimiento_edicion_moderacion_service_test.dart' show ficha;
 import 'profile_service_test.dart' show sessionJson;
+
+/// Listado administrativo sintético, sin identidades.
+class _CalificacionesAdmin implements CalificacionesGestionRepository {
+  final listados = <String>[];
+
+  @override
+  Future<EstadisticasCalificacion> estadisticas(String id) =>
+      throw UnimplementedError();
+
+  @override
+  Future<List<CalificacionAdmin>> listarAdmin(
+    String id, {
+    int limite = 50,
+    int desplazamiento = 0,
+  }) async {
+    listados.add(id);
+    return const [
+      CalificacionAdmin(
+        id: 'c1',
+        estrellas: 2,
+        excluida: false,
+        cuentaReciente: true,
+        altasAutor24h: 4,
+      ),
+    ];
+  }
+
+  @override
+  Future<void> moderar(
+    String id, {
+    required bool excluir,
+    required String motivo,
+  }) async {}
+}
 
 void main() {
   var estado = 'pendiente';
@@ -112,6 +148,53 @@ void main() {
         expect(publicable, isTrue);
         expect(requests.where((r) => r.method == 'POST'), hasLength(1));
         expect(requests.where((r) => r.method == 'PATCH'), isEmpty);
+        expect(tester.takeException(), isNull);
+      },
+    );
+  }
+
+  for (final conFlag in [false, true]) {
+    testWidgets(
+      'la ficha del administrador ${conFlag ? 'abre' : 'no muestra'} las calificaciones',
+      (tester) async {
+        estado = 'pendiente';
+        publicable = false;
+        tester.view.devicePixelRatio = 1;
+        tester.view.physicalSize = const Size(412, 915);
+        addTearDown(tester.view.resetPhysicalSize);
+        addTearDown(tester.view.resetDevicePixelRatio);
+        final repo = _CalificacionesAdmin();
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: skyTheme(SkyPalette.forEnvironment(SkyEnvironment.dia)),
+            home: PanelAdministradorScreen(
+              mostrarCalificaciones: conFlag,
+              calificacionesRepositorio: repo,
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        final verDetalles = find.text('Ver detalles').first;
+        await tester.ensureVisible(verDetalles);
+        await tester.tap(verDetalles);
+        await tester.pumpAndSettle();
+        final boton = find.byWidgetPredicate(
+          (w) =>
+              w.key is ValueKey<String> &&
+              (w.key! as ValueKey<String>).value.startsWith(
+                'admin-calificaciones-',
+              ),
+        );
+        if (!conFlag) {
+          expect(boton, findsNothing);
+          return;
+        }
+        await tester.ensureVisible(boton);
+        await tester.tap(boton);
+        await tester.pumpAndSettle();
+        expect(repo.listados, hasLength(1));
+        expect(find.text('Altas del autor en 24 h: 4'), findsOneWidget);
+        expect(find.byKey(const Key('moderar-c1')), findsOneWidget);
         expect(tester.takeException(), isNull);
       },
     );

@@ -8,6 +8,8 @@ import 'package:cercly/features/administracion/services/estadisticas_administrad
 import 'package:cercly/features/auth/screens/account_mode_selector.dart';
 import 'package:cercly/features/auth/screens/auth_gate.dart';
 import 'package:cercly/features/auth/services/account_capabilities.dart';
+import 'package:cercly/features/calificaciones/models/calificacion_models.dart';
+import 'package:cercly/features/calificaciones/services/calificacion_service.dart';
 import 'package:cercly/features/establecimientos/models/establecimiento_model.dart';
 import 'package:cercly/features/promociones/models/promocion_model.dart';
 import 'package:cercly/features/propietario/models/panel_propietario.dart';
@@ -22,6 +24,37 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
 final _cafe = _negocio('cafe', 'Café del Parque');
+
+/// Estadísticas sintéticas de calificaciones (solo agregados).
+class _Calificaciones implements CalificacionesGestionRepository {
+  final pedidas = <String>[];
+
+  @override
+  Future<EstadisticasCalificacion> estadisticas(String id) async {
+    pedidas.add(id);
+    return EstadisticasCalificacion.desdeRpc({
+      'total': 3,
+      'promedio': 4.33,
+      'distribucion': {'1': 0, '2': 0, '3': 0, '4': 2, '5': 1},
+      'ultimos_30_dias': 1,
+    });
+  }
+
+  @override
+  Future<List<CalificacionAdmin>> listarAdmin(
+    String id, {
+    int limite = 50,
+    int desplazamiento = 0,
+  }) => throw StateError('el propietario no lista calificaciones individuales');
+
+  @override
+  Future<void> moderar(
+    String id, {
+    required bool excluir,
+    required String motivo,
+  }) => throw StateError('el propietario no modera');
+}
+
 final _panaderia = _negocio('pan', 'Panadería El Mirador', pendiente: true);
 
 class _EstadisticasAdmin implements EstadisticasAdministradorService {
@@ -239,6 +272,7 @@ Future<void> _abrir(
   _Repo repo, {
   SkyEnvironment entorno = SkyEnvironment.dia,
   bool mostrarOfertas = false,
+  _Calificaciones? calificaciones,
 }) async {
   await tester.pumpWidget(
     RepaintBoundary(
@@ -254,6 +288,8 @@ Future<void> _abrir(
           child: PanelPropietarioScreen(
             repository: repo,
             mostrarOfertas: mostrarOfertas,
+            mostrarCalificaciones: calificaciones != null,
+            calificacionesRepositorio: calificaciones,
           ),
         ),
       ),
@@ -359,6 +395,19 @@ void main() {
     expect(find.text('Plan Impulso vencido'), findsOneWidget);
     expect(find.text('Venció el 24/11/2026, 17:00 (Ecuador)'), findsOneWidget);
     expect(find.textContaining('cupos disponibles'), findsNothing);
+  });
+
+  testWidgets('calificaciones en Estadísticas solo con su flag', (
+    tester,
+  ) async {
+    await _abrir(tester, _Repo(lista: [_cafe]));
+    await _tab(tester, 'Estadísticas');
+    expect(find.byKey(const Key('estadisticas-calificaciones')), findsNothing);
+    final calificaciones = _Calificaciones();
+    await _abrir(tester, _Repo(lista: [_cafe]), calificaciones: calificaciones);
+    await _tab(tester, 'Estadísticas');
+    expect(find.text('★ 4,3 · 3 calificaciones'), findsOneWidget);
+    expect(calificaciones.pedidas, [_cafe.id]);
   });
 
   testWidgets('productos y servicios solo aparecen con su flag', (
