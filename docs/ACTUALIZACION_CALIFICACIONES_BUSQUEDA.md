@@ -9,7 +9,7 @@ Registro persistente de progreso. Rama `feature/ratings-smart-search`, creada de
 |---|---|---|
 | 0. Auditoría | Completado | Este documento |
 | 1. Backend de calificaciones | Completado (local, PG16 y PG17) | Migración `20261203090000`, 80/80 pgTAP en supabase/postgres 17.11, concurrencia 40 y 60 sesiones |
-| 2. Frontend de calificaciones | En curso | Flag `CERCLY_CALIFICACIONES` (apagado), resumen embebido, detalle con estrellas; 40 pruebas Flutter nuevas |
+| 2. Frontend de calificaciones | En curso | Flag `CERCLY_CALIFICACIONES` (apagado), resumen embebido, detalle con estrellas, degradación segura; 48 pruebas Flutter nuevas |
 | 3. Productos y servicios | Pendiente | |
 | 4. Motor de búsqueda | Completado (local, PG17) | Migración `20261203120000`, 113/113 pgTAP, harness oficial en verde, rendimiento realista y extremo en `docs/BUSQUEDA_V2.md` |
 | 5. Interfaz del buscador | Pendiente | |
@@ -303,12 +303,25 @@ Diseño, ponderaciones, pruebas y mediciones: [`BUSQUEDA_V2.md`](BUSQUEDA_V2.md)
   servidor. 42501: «No puedes calificar un establecimiento que administras». P0002: no
   disponible. 54000: límite diario. 28000: sesión vencida, con botón para iniciar
   sesión. 22023/22P02: rango. También errores de red.
+- **Degradación segura** (`CalificacionesDisponibilidad`, estado de la sesión).
+  Aplica con el flag encendido contra un backend sin la migración:
+  - si el select con `resumen_calificaciones` responde PGRST200, PGRST201, PGRST205
+    o 42P01, se repite **una sola vez** sin el embebido;
+  - lo mismo si `mi_calificacion_establecimiento` o `calificar_establecimiento`
+    responden PGRST202 o 42883;
+  - en ambos casos las calificaciones se ocultan el resto de la sesión en la tarjeta,
+    el mapa y el detalle, y el evento solo se registra en modo debug.
+  - Un error ajeno (por ejemplo 500/XX000) no se reintenta ni oculta nada.
+  - Hallazgo: con `.maybeSingle()` (detalle por id), postgrest-dart entrega el
+    estado HTTP como código y el JSON del error en el mensaje. El código se extrae
+    de ese JSON; sin esto, el detalle por id no se degradaba.
 - **Propietario:** el detalle no muestra las estrellas cuando la persona es el
   `propietario_id` de la ficha. El servidor también excluye a los miembros.
 - **Pruebas:**
-  - `test/features/calificaciones/`: 40 pruebas de repositorio, controlador y
-    widgets;
-  - suite completa: 585 aprobadas, 28 omitidas, 0 fallos (línea base 545 / 28);
+  - `test/features/calificaciones/`: 48 pruebas de repositorio, controlador,
+    widgets y degradación. Las de degradación usan un PostgREST local mínimo
+    sobre HTTP real para el listado, con y sin ubicación, y para el detalle por id;
+  - suite completa: 593 aprobadas, 28 omitidas, 0 fallos (línea base 545 / 28);
   - `flutter analyze`: sin incidencias.
 - **Pendiente:**
   - comprobar el embebido y las RPC contra PostgREST real (Staging, cuando se
@@ -345,9 +358,9 @@ y comprobaciones posteriores. Se aplica primero en Staging y solo con autorizaci
   `vacuum (analyze) public.establecimientos;` y
   `vacuum (analyze) public.promociones;`. Procedimiento en
   `supabase/importacion_osm_tulcan/README.md`.
-- [ ] Compilar con `--dart-define=CERCLY_CALIFICACIONES=true` solo después de aplicar
-  `20261203090000` en el entorno de destino. Con el flag apagado, la app es
-  compatible con el esquema actual.
+- [ ] `CERCLY_CALIFICACIONES` solo se enciende en un build cuyo backend ya tenga
+  `20261203090000` verificado con `supabase migration list`. Con el flag apagado,
+  la app es compatible con el esquema actual.
 - [x] Manifiesto del harness actualizado con las migraciones de los Bloques 1 y 4
   (`scripts/test_supabase_security_local.py`).
 
