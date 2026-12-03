@@ -321,5 +321,48 @@ select pg_temp.como('bb100000-0000-0000-0000-000000000002');
 select ok(pg_temp.ids('hamburguesas') @> array[pg_temp.bid(20)], 'un cambio de descripción se refleja en la búsqueda');
 reset role;
 
+-- Productos y servicios (Bloque 3) ---------------------------------------------------
+-- 22: restaurante cuyo nombre y descripción no mencionan hamburguesas.
+-- 23: comida rápida que solo coincide por la categoría relacionada.
+reset role;
+select set_config('request.jwt.claims', '', true);
+select set_config('request.jwt.claim.sub', '', true);
+select pg_temp.negocio(22, 'Sabores del Valle', 'Comida casera', 'restaurantes');
+select pg_temp.negocio(23, 'Antojitos del Parque', 'Comida al paso', 'comida-rapida');
+set local role authenticated;
+select pg_temp.como('bb100000-0000-0000-0000-000000000002');
+select ok(not (pg_temp.ids('hamburguesas') @> array[pg_temp.bid(22)]), 'sin productos, el restaurante no aparece por «hamburguesas»');
+reset role;
+select set_config('request.jwt.claims', '', true);
+select set_config('request.jwt.claim.sub', '', true);
+insert into public.ofertas_establecimiento(establecimiento_id, tipo, nombre) values
+ (pg_temp.bid(22), 'producto', 'Hamburguesas'),
+ (pg_temp.bid(23), 'producto', 'Pizza oculta');
+update public.ofertas_establecimiento set publicado = false where nombre = 'Pizza oculta';
+set local role authenticated;
+select pg_temp.como('bb100000-0000-0000-0000-000000000002');
+select ok(pg_temp.ids('hamburguesas') @> array[pg_temp.bid(22)], 'un producto publicado hace aparecer al restaurante');
+select is((select t.tipo || '|' || t.texto from pg_temp.fila('hamburguesas', pg_temp.bid(22)) as t(tipo text, texto text, p real)),
+  'producto_servicio|Hamburguesas', 'coincidencia identificada como producto o servicio');
+select ok((select r.relevancia from public.buscar_establecimientos_v2('hamburguesas') r where r.id = pg_temp.bid(22))
+  > (select r.relevancia from public.buscar_establecimientos_v2('hamburguesas') r where r.id = pg_temp.bid(23)),
+  'el producto pesa más que la categoría relacionada por sinónimo');
+select ok((select r.relevancia from public.buscar_establecimientos_v2('hamburguesas') r where r.id = pg_temp.bid(22)) > 0.60,
+  'el producto pesa más que cualquier subcategoría por sinónimo (0,60) y que la categoría genérica (0,45)');
+select ok(pg_temp.ids('Hamburgesa') @> array[pg_temp.bid(22)], 'también con errores ortográficos');
+select is((select t.tipo from pg_temp.fila('pizza oculta', pg_temp.bid(23)) as t(tipo text, texto text, p real)),
+  'categoria_relacionada', 'un producto oculto no cuenta (solo coincide por categoría relacionada)');
+reset role;
+select set_config('request.jwt.claims', '', true);
+select set_config('request.jwt.claim.sub', '', true);
+insert into cercly_ugc_privado.retirados(tipo, objetivo_id)
+select 'oferta', id from public.ofertas_establecimiento where establecimiento_id = pg_temp.bid(22);
+set local role authenticated;
+select pg_temp.como('bb100000-0000-0000-0000-000000000002');
+select ok(not (pg_temp.ids('hamburguesas') @> array[pg_temp.bid(22)]), 'un producto retirado por moderación deja de contar');
+select pg_temp.como('bb100000-0000-0000-0000-000000000001');
+select ok(pg_temp.ids('hamburguesas') @> array[pg_temp.bid(22)], 'su propietario lo sigue viendo, como el resto del UGC');
+reset role;
+
 select * from finish();
 rollback;
