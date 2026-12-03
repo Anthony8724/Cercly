@@ -19,9 +19,10 @@ class ProximityPolicyTest {
         assertFalse(ProximityPolicy.authorizedSession("$user|$session",other,session))
         assertFalse(ProximityPolicy.authorizedSession("$user|$session",user,other))
     }
-    @Test fun legacyForegroundIsSuppressedWhileGeofenceIsEnabled() {
-        assertFalse(ProximityPolicy.allowLegacyForeground(true))
-        assertTrue(ProximityPolicy.allowLegacyForeground(false))
+    @Test fun monotonicLocationMustBelongToCurrentBootAndPast() {
+        assertEquals(Long.MAX_VALUE, ProximityPolicy.ageMillis(500_000_000L, 0))
+        assertEquals(Long.MAX_VALUE, ProximityPolicy.ageMillis(500_000_000L, 500_000_001L))
+        assertEquals(250L, ProximityPolicy.ageMillis(500_000_000L, 250_000_000L))
     }
     private val time = 100_000_000L
     @Test fun freshSlotAllowed() { assertNull(ProximityPolicy.cooldown(time, 0, 0, emptyList())) }
@@ -42,6 +43,9 @@ class ProximityPolicyTest {
         assertFalse(ProximityPolicy.inRange(10.0,1000.0,1,5000.0))
         assertFalse(ProximityPolicy.inRange(10.0,1.0,300001,5000.0))
         assertFalse(ProximityPolicy.inRange(10.0,Double.NaN,1,5000.0))
+        assertFalse(ProximityPolicy.inRange(10.0,0.0,1,150.0))
+        assertFalse(ProximityPolicy.inRange(10.0,10.0,120001,150.0))
+        assertTrue(ProximityPolicy.inRange(10.0,10.0,120000,150.0))
     }
     @Test fun radiusAndPrecisionCheckedTogether() {
         assertFalse(ProximityPolicy.inRange(4990.0,20.0,1,5000.0))

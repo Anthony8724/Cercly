@@ -329,6 +329,7 @@ class _RegistroEstablecimientoScreenState
       if (!mounted) return;
       if (coincidencias.isNotEmpty) {
         final decision = await showDialog<Map<String, dynamic>>(
+          useRootNavigator: false,
           context: context,
           builder: (dialogContext) => AlertDialog(
             title: const Text('¿Ya aparece en Cercly?'),

@@ -26,6 +26,8 @@ class AccountModeScope extends InheritedWidget {
       capabilities != oldWidget.capabilities || selected != oldWidget.selected;
 }
 
+enum _AccionModo { actualizarPermisos }
+
 class AccountModeSelector extends StatelessWidget {
   const AccountModeSelector({this.compact = false, super.key});
 
@@ -44,19 +46,19 @@ class AccountModeSelector extends StatelessWidget {
       return const SizedBox.shrink();
     }
     final sky = SkyPalette.of(context);
-    return PopupMenuButton<AccountMode?>(
+    return PopupMenuButton<Object>(
       key: const Key('selector-modos-cuenta'),
       tooltip: 'Cambiar modo de Cercly',
       onSelected: (mode) {
-        if (mode == null) {
+        if (mode == _AccionModo.actualizarPermisos) {
           scope.refresh();
-        } else {
+        } else if (mode is AccountMode) {
           scope.select(mode);
         }
       },
       itemBuilder: (_) => [
         for (final mode in scope.capabilities.availableModes)
-          PopupMenuItem<AccountMode?>(
+          PopupMenuItem<Object>(
             value: mode,
             child: Row(
               children: [
@@ -67,14 +69,14 @@ class AccountModeSelector extends StatelessWidget {
             ),
           ),
         const PopupMenuDivider(),
-        const PopupMenuItem<AccountMode?>(
-          value: null,
+        const PopupMenuItem<Object>(
+          value: _AccionModo.actualizarPermisos,
           child: Text('Actualizar permisos'),
         ),
       ],
       child: compact
           ? Padding(
-              padding: const EdgeInsets.all(10),
+              padding: const EdgeInsets.all(12),
               child: Icon(Icons.swap_horiz_rounded, color: sky.interactive),
             )
           : Container(

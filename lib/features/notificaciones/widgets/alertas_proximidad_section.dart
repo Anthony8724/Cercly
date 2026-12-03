@@ -1,3 +1,5 @@
+import '../../../config/actualizacion_103.dart';
+
 import 'package:flutter/material.dart';
 
 import '../../explorar/models/ubicacion_usuario.dart';
@@ -212,9 +214,11 @@ class _AlertasProximidadSectionState extends State<AlertasProximidadSection>
       final nueva = _configuracion.copiarCon(activadas: true);
       try {
         await _preferencias.guardar(nueva);
-      } catch (_) {
+      } catch (error) {
         _mostrarError(
-          'No se pudo guardar la preferencia en el dispositivo. Las alertas siguen desactivadas; vuelve a intentarlo.',
+          error is ErrorSincronizacionAlertasProximidad
+              ? 'No se pudo activar el aviso. Comprueba tu sesión y conexión y vuelve a intentarlo.'
+              : 'No se pudo guardar la preferencia en el dispositivo. Las alertas siguen desactivadas; vuelve a intentarlo.',
           EstadoUbicacion.disponible,
         );
         return;
@@ -387,6 +391,7 @@ class _AlertasProximidadSectionState extends State<AlertasProximidadSection>
       'No se envió: estás dentro del horario de descanso configurado.',
     'alertas_desactivadas_o_permiso_revocado' =>
       'Las alertas o el permiso se desactivaron antes del aviso.',
+    'sin_reserva_servidor' => 'El servidor no autorizó otro aviso cercano.',
     'alertas_desactivadas' =>
       'Activa voluntariamente las alertas antes de comprobarlas.',
     'evaluacion_en_curso' => 'Ya hay una comprobación en curso.',
@@ -535,7 +540,9 @@ class _AlertasProximidadSectionState extends State<AlertasProximidadSection>
               ),
               const _EstadoAlertaRow(
                 etiqueta: 'Segundo plano',
-                valor: 'no disponible en esta versión',
+                valor: Actualizacion103.geofencingIncluido
+                    ? 'configuración separada en esta pantalla'
+                    : 'no disponible en esta versión',
               ),
               _EstadoAlertaRow(
                 etiqueta: 'Última comprobación',
@@ -560,7 +567,16 @@ class _AlertasProximidadSectionState extends State<AlertasProximidadSection>
                   color: sky.interactive,
                 ),
               ),
-              if (FcmPushService.shared.available)
+              if ((!Actualizacion103.habilitada ||
+                      context
+                              .dependOnInheritedWidgetOfExactType<
+                                Actualizacion103Scope
+                              >()
+                              ?.notifier
+                              ?.value
+                              .fcm ==
+                          true) &&
+                  FcmPushService.shared.available)
                 PushPromotionsSection(
                   preferences: _preferencias,
                   initialEnabled: _configuracion.pushPromocionesActivadas,

@@ -4,11 +4,14 @@ import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
+import '../../../config/actualizacion_103.dart';
+import '../../../config/billing_functional_options.dart';
 import '../../../shared/ui/cercly_ui.dart';
 import '../../../sky/sky_logo.dart';
 
 import '../../administracion/screens/panel_administrador_screen.dart';
 import '../../establecimientos/screens/panel_establecimiento_screen.dart';
+import '../../propietario/screens/panel_propietario_screen.dart';
 import '../../explorar/controllers/explorar_controller.dart';
 import '../../explorar/screens/navegacion_principal_screen.dart';
 import '../../usuarios/models/usuario_model.dart';
@@ -53,10 +56,12 @@ class AuthGate extends StatefulWidget {
     this.cargarCapacidades,
     this.construirNavegacion,
     this.explorarController,
+    this.intervaloRevalidacion,
     this.service,
   });
 
   final AuthService? service;
+  final Duration? intervaloRevalidacion;
   final Stream<User?>? authStateChanges;
   final WidgetBuilder? unauthenticatedBuilder;
   final WidgetBuilder? authenticatedBuilder;
@@ -210,6 +215,7 @@ class _AuthGateState extends State<AuthGate> {
             (context, destino) => _construirNavegacionPredeterminada(
               context,
               destino,
+              usuarioId: usuario.id,
               controller: widget.explorarController,
             );
 
@@ -220,6 +226,11 @@ class _AuthGateState extends State<AuthGate> {
           cargarRol: widget.cargarRol,
           cargarCapacidades: widget.cargarCapacidades,
           construirNavegacion: constructor,
+          intervaloRevalidacion:
+              widget.intervaloRevalidacion ??
+              (widget.authStateChanges == null
+                  ? const Duration(seconds: 15)
+                  : null),
         );
       },
     );
@@ -229,9 +240,17 @@ class _AuthGateState extends State<AuthGate> {
     BuildContext context,
     DestinoCuenta destino, {
     ExplorarController? controller,
+    String? usuarioId,
   }) {
     if (destino == DestinoCuenta.administrador) {
       return const PanelAdministradorScreen();
+    }
+
+    final comercial =
+        !BillingFunctionalOptions.enabled ||
+        Actualizacion103Scope.comercialHabilitado(context);
+    if (destino == DestinoCuenta.negocio && comercial) {
+      return PanelPropietarioScreen.autenticado(usuarioId: usuarioId!);
     }
 
     late final WidgetBuilder terceraOpcionBuilder;
@@ -259,17 +278,43 @@ class _AuthGateState extends State<AuthGate> {
         iconoSeleccionado = Icons.storefront;
         break;
       case DestinoCuenta.administrador:
-        throw StateError('El administrador no utiliza navegación pública.');
+        throw StateError('Este modo utiliza su propia navegación.');
     }
 
     return NavegacionPrincipalScreen(
       terceraOpcionBuilder: terceraOpcionBuilder,
+      patrocinioRemoto: comercial,
       terceraOpcionLabel: etiqueta,
       terceraOpcionIcon: icono,
       terceraOpcionSelectedIcon: iconoSeleccionado,
       controller: controller,
     );
   }
+}
+
+// Las rutas de gestión se desmontan junto con el modo y la sesión.
+class _NavegadorModo extends StatefulWidget {
+  const _NavegadorModo({required this.child});
+  final Widget child;
+
+  @override
+  State<_NavegadorModo> createState() => _NavegadorModoState();
+}
+
+class _NavegadorModoState extends State<_NavegadorModo> {
+  final _navigator = GlobalKey<NavigatorState>();
+
+  @override
+  Widget build(BuildContext context) => ScaffoldMessenger(
+    child: NavigatorPopHandler<Object?>(
+      onPopWithResult: (result) => _navigator.currentState?.maybePop(result),
+      child: Navigator(
+        key: _navigator,
+        onGenerateRoute: (_) =>
+            MaterialPageRoute<void>(builder: (_) => widget.child),
+      ),
+    ),
+  );
 }
 
 class _PantallaSegunRol extends StatefulWidget {
@@ -280,6 +325,7 @@ class _PantallaSegunRol extends StatefulWidget {
     required this.cargarRol,
     required this.cargarCapacidades,
     required this.construirNavegacion,
+    required this.intervaloRevalidacion,
   });
 
   final AuthService service;
@@ -287,6 +333,7 @@ class _PantallaSegunRol extends StatefulWidget {
   final CargarRolUsuario? cargarRol;
   final CargarCapacidadesCuenta? cargarCapacidades;
   final ConstruirNavegacionCuenta construirNavegacion;
+  final Duration? intervaloRevalidacion;
 
   @override
   State<_PantallaSegunRol> createState() => _PantallaSegunRolState();
@@ -296,6 +343,9 @@ class _PantallaSegunRolState extends State<_PantallaSegunRol>
     with WidgetsBindingObserver {
   late Future<_EstadoModo> _estadoFuture;
   int _capabilitiesGeneration = 0;
+  Timer? _timer;
+  bool _revalidando = false;
+  int _seleccionModo = 0;
   // Permite explorar sin asumir permisos de cuenta cuando falla la consulta.
   bool _exploracionPublicaTemporal = false;
 
@@ -306,6 +356,7 @@ class _PantallaSegunRolState extends State<_PantallaSegunRol>
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     _cargarCapacidades();
+    _iniciarRevalidacion();
   }
 
   @override
@@ -316,17 +367,68 @@ class _PantallaSegunRolState extends State<_PantallaSegunRol>
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state == AppLifecycleState.resumed &&
-        mounted &&
-        !_exploracionPublicaTemporal) {
-      setState(_cargarCapacidades);
+    _timer?.cancel();
+    if (state == AppLifecycleState.resumed && mounted) {
+      if (!_exploracionPublicaTemporal) setState(_cargarCapacidades);
+      _iniciarRevalidacion();
     }
   }
 
   @override
   void dispose() {
+    _timer?.cancel();
     WidgetsBinding.instance.removeObserver(this);
     super.dispose();
+  }
+
+  void _iniciarRevalidacion() {
+    final intervalo = widget.intervaloRevalidacion;
+    if (intervalo != null) {
+      _timer = Timer.periodic(intervalo, (_) => _revalidarEnPrimerPlano());
+    }
+  }
+
+  Future<void> _revalidarEnPrimerPlano() async {
+    if (_revalidando || _exploracionPublicaTemporal) return;
+    final generation = _capabilitiesGeneration;
+    final seleccion = _seleccionModo;
+    _revalidando = true;
+    try {
+      final anterior = await _estadoFuture;
+      final nuevas = await _obtenerCapacidades();
+      if (!mounted ||
+          generation != _capabilitiesGeneration ||
+          seleccion != _seleccionModo) {
+        return;
+      }
+      final vigentes = anterior.capabilities;
+      if (nuevas.owner != vigentes.owner ||
+          nuevas.admin != vigentes.admin ||
+          nuevas.superadmin != vigentes.superadmin ||
+          nuevas.role != vigentes.role) {
+        setState(() {
+          _capabilitiesGeneration++;
+          _estadoFuture = Future.value(
+            _EstadoModo(
+              nuevas,
+              nuevas.allows(anterior.mode) ? anterior.mode : nuevas.defaultMode,
+            ),
+          );
+        });
+      }
+    } catch (error) {
+      if (mounted &&
+          generation == _capabilitiesGeneration &&
+          seleccion == _seleccionModo) {
+        final categoria = ProfileService.diagnosticCategory(error);
+        if (categoria == ProfileDiagnosticCategory.authorization ||
+            categoria == ProfileDiagnosticCategory.sessionExpired) {
+          setState(_cargarCapacidades);
+        }
+      }
+    } finally {
+      _revalidando = false;
+    }
   }
 
   void _cargarCapacidades() {
@@ -373,11 +475,13 @@ class _PantallaSegunRolState extends State<_PantallaSegunRol>
 
   Future<void> _seleccionarModo(AccountMode mode) async {
     final generation = _capabilitiesGeneration;
+    final seleccion = ++_seleccionModo;
     final userId = widget.usuario.id;
     try {
       final capabilities = await _obtenerCapacidades();
       if (!mounted ||
           generation != _capabilitiesGeneration ||
+          seleccion != _seleccionModo ||
           userId != widget.usuario.id) {
         return;
       }
@@ -396,7 +500,9 @@ class _PantallaSegunRolState extends State<_PantallaSegunRol>
       } catch (_) {
         // El cambio sigue siendo válido durante esta sesión.
       }
-      if (mounted) {
+      if (mounted &&
+          generation == _capabilitiesGeneration &&
+          seleccion == _seleccionModo) {
         setState(() {
           _estadoFuture = Future.value(_EstadoModo(capabilities, mode));
         });
@@ -404,6 +510,7 @@ class _PantallaSegunRolState extends State<_PantallaSegunRol>
     } catch (error) {
       if (!mounted ||
           generation != _capabilitiesGeneration ||
+          seleccion != _seleccionModo ||
           userId != widget.usuario.id) {
         return;
       }
@@ -632,12 +739,22 @@ class _PantallaSegunRolState extends State<_PantallaSegunRol>
           AccountMode.propietario => DestinoCuenta.negocio,
           AccountMode.administracion => DestinoCuenta.administrador,
         };
+        final pantalla = widget.construirNavegacion(context, destino);
         return AccountModeScope(
           capabilities: estado.capabilities,
           selected: estado.mode,
           select: _seleccionarModo,
           refresh: () async => setState(_cargarCapacidades),
-          child: widget.construirNavegacion(context, destino),
+          child: KeyedSubtree(
+            key: ValueKey((
+              estado.mode,
+              estado.mode == AccountMode.propietario &&
+                  Actualizacion103Scope.comercialHabilitado(context),
+            )),
+            child: estado.mode == AccountMode.usuario
+                ? pantalla
+                : _NavegadorModo(child: pantalla),
+          ),
         );
       },
     );

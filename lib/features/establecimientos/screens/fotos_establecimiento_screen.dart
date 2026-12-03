@@ -141,6 +141,7 @@ class _FotosEstablecimientoScreenState
 
   Future<void> _eliminar(FotoEstablecimiento foto) async {
     final confirmar = await showDialog<bool>(
+      useRootNavigator: false,
       context: context,
       builder: (context) {
         return AlertDialog(

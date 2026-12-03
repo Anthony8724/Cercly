@@ -1,6 +1,7 @@
 import { createClient } from 'npm:@supabase/supabase-js@2.75.0';
 import { verifiedFcmSession, maySendReservedFcm } from '../_shared/fcm_session_guard.mjs';
 import {
+  accesoEmisorOrganico,
   buildFcmMessage,
   isFcmReservation,
   parsePushLocationRequest,
@@ -13,7 +14,6 @@ const corsHeaders = {
 };
 
 let cachedAccessToken: { value: string; expiresAt: number } | undefined;
-const senderEnabled: boolean = false;
 
 Deno.serve(async (request) => {
   if (request.method === 'OPTIONS') {
@@ -21,10 +21,10 @@ Deno.serve(async (request) => {
   }
   if (request.method !== 'POST') return response(405, { error: 'method_not_allowed' });
 
-  // Kept fail-closed until the sender and account isolation are reviewed.
-  if (!senderEnabled) return response(503, { error: 'push_sender_disabled' });
-
   const supabaseUrl = Deno.env.get('SUPABASE_URL');
+  const acceso = accesoEmisorOrganico(supabaseUrl, Deno.env.get('CERCLY_FCM_PROXIMIDAD_MODO'),
+    Deno.env.get('CERCLY_FCM_PILOTO_UID'));
+  if (!acceso) return response(503, { error: 'push_sender_disabled' });
   const publishableKey = Deno.env.get('SUPABASE_ANON_KEY') ??
     Deno.env.get('SUPABASE_PUBLISHABLE_KEY');
   const serviceRoleKey = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY');
@@ -44,6 +44,7 @@ Deno.serve(async (request) => {
   });
   const { data: authData, error: authError } = await userClient.auth.getUser();
   if (authError || !authData.user) return response(401, { error: 'invalid_session' });
+  if (acceso.piloto && authData.user.id !== acceso.piloto) return response(403, { error: 'pilot_not_authorized' });
 
   // getUser validates the JWT, but a still-valid JWT can outlive its session.
   const sessionId = await verifiedFcmSession(userClient);
@@ -71,7 +72,8 @@ Deno.serve(async (request) => {
     typeof serviceAccount.client_email !== 'string' ||
     typeof serviceAccount.private_key !== 'string' ||
     typeof serviceAccount.project_id !== 'string' ||
-    !/^[a-z0-9-]{4,80}$/.test(serviceAccount.project_id)
+    !/^[a-z0-9-]{4,80}$/.test(serviceAccount.project_id) ||
+    serviceAccount.project_id !== Deno.env.get('CERCLY_FCM_PROYECTO_AUTORIZADO')
   ) {
     return response(503, { error: 'push_sender_not_configured' });
   }
@@ -102,7 +104,7 @@ Deno.serve(async (request) => {
 
   try {
     const accessToken = await googleAccessToken(serviceAccount);
-    const fcmMessage = buildFcmMessage(reservation);
+    const fcmMessage = buildFcmMessage(reservation, Date.now(), acceso.paquete);
     if (!fcmMessage) throw new Error('invalid_fcm_reservation');
     const payload = { message: fcmMessage };
     const stillAllowed = await maySendReservedFcm(admin, reservation.reservation_id, sessionId);
@@ -116,6 +118,8 @@ Deno.serve(async (request) => {
       `https://fcm.googleapis.com/v1/projects/${serviceAccount.project_id}/messages:send`,
       {
         method: 'POST',
+        redirect: 'error',
+        signal: AbortSignal.timeout(6000),
         headers: {
           Authorization: `Bearer ${accessToken}`,
           'Content-Type': 'application/json',
@@ -165,9 +169,7 @@ async function googleAccessToken(account: Record<string, unknown>): Promise<stri
   }
   const email = account.client_email as string;
   const privateKey = account.private_key as string;
-  const tokenUri = account.token_uri === 'https://oauth2.googleapis.com/token'
-    ? account.token_uri
-    : 'https://oauth2.googleapis.com/token';
+  const tokenUri = 'https://oauth2.googleapis.com/token';
   const header = base64Url(JSON.stringify({ alg: 'RS256', typ: 'JWT' }));
   const claims = base64Url(JSON.stringify({
     iss: email,
@@ -193,6 +195,8 @@ async function googleAccessToken(account: Record<string, unknown>): Promise<stri
   const assertion = `${unsigned}.${base64UrlBytes(new Uint8Array(signature))}`;
   const tokenResponse = await fetch(tokenUri, {
     method: 'POST',
+    redirect: 'error',
+    signal: AbortSignal.timeout(5000),
     headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
     body: new URLSearchParams({
       grant_type: 'urn:ietf:params:oauth:grant-type:jwt-bearer',
@@ -210,7 +214,7 @@ async function googleAccessToken(account: Record<string, unknown>): Promise<stri
   return cachedAccessToken.value;
 }
 
-function pemBytes(pem: string): Uint8Array {
+function pemBytes(pem: string) {
   const base64 = pem.replace(/\\n/g, '\n').replace(/-----[^-]+-----/g, '').replace(/\s/g, '');
   const binary = atob(base64);
   return Uint8Array.from(binary, (character) => character.charCodeAt(0));

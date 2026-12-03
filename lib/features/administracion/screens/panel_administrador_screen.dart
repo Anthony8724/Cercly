@@ -96,6 +96,7 @@ class _PanelAdministradorScreenState extends State<PanelAdministradorScreen> {
     setState(() => _establecimientoProcesando = establecimiento.id);
     try {
       final decision = await showDialog<DecisionModeracion>(
+        useRootNavigator: false,
         context: context,
         builder: (_) => ModeracionEstablecimientoDialog(
           nombre: establecimiento.nombre,

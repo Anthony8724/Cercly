@@ -5,6 +5,8 @@ import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
+import '../../../config/actualizacion_103.dart';
+import '../../../config/billing_functional_options.dart';
 import '../../explorar/models/ubicacion_usuario.dart';
 import '../../explorar/services/ubicacion_service.dart';
 import '../../promociones/models/promocion_destacada_model.dart';
@@ -14,6 +16,8 @@ import '../services/control_notificaciones_promocion.dart';
 import '../services/historial_notificaciones_promocion.dart';
 import '../services/notificacion_local_service.dart';
 import '../services/preferencias_alertas_proximidad.dart';
+import '../services/proximidad_validada_service.dart';
+import '../services/session_notification_barrier.dart';
 import '../push/fcm_push_service.dart';
 import '../push/fcm_environment_policy.dart';
 import '../push/push_promotions_repository.dart';
@@ -27,20 +31,32 @@ class MonitorProximidadController extends ChangeNotifier {
     HistorialNotificacionesPromocion? historial,
     PreferenciasAlertasProximidadRepository? preferencias,
     FreshLocationPushEvaluator? pushEvaluator,
+    ProximidadValidadaService? proximidad,
     FcmEnvironmentPolicy? pushPolicy,
     Future<void> Function(String establecimientoId)? alAbrirEstablecimiento,
+    Future<void> Function(String promocion, String negocio, String sesion)?
+    alAbrirPromocion,
     this.intervalo = const Duration(minutes: 3),
     this.precisionMaximaMetros = 100,
     this.edadMaximaUbicacion = const Duration(minutes: 2),
     DateTime Function()? ahora,
     String? Function()? usuarioId,
+    Session? Function()? sesionActual,
   }) : _ubicacionService = ubicacionService ?? GeolocatorUbicacionService(),
        _promocionesService = promocionesService ?? PromocionPublicaService(),
        _notificaciones =
            notificaciones ??
            NotificacionLocalService(
              alAbrirEstablecimiento: alAbrirEstablecimiento,
+             alAbrirPromocion: alAbrirPromocion,
            ),
+       _proximidad =
+           proximidad ??
+           (promocionesService == null &&
+                   (!BillingFunctionalOptions.enabled ||
+                       Actualizacion103.habilitada)
+               ? ProximidadValidadaService()
+               : null),
        _control = control ?? ControlNotificacionesPromocion(),
        _historial =
            historial ??
@@ -51,7 +67,16 @@ class MonitorProximidadController extends ChangeNotifier {
        _pushEvaluator = pushEvaluator ?? FcmPushService.shared,
        _pushPolicy = pushPolicy ?? const FcmEnvironmentPolicy.build(),
        _ahora = ahora ?? DateTime.now,
-       _usuarioId = usuarioId ?? _usuarioActual;
+       _usuarioId = usuarioId ?? _usuarioActual,
+       _sesionActual = sesionActual ?? _leerSesionActual;
+
+  static Session? _leerSesionActual() {
+    try {
+      return Supabase.instance.client.auth.currentSession;
+    } catch (_) {
+      return null;
+    }
+  }
 
   static String? _usuarioActual() {
     try {
@@ -65,12 +90,14 @@ class MonitorProximidadController extends ChangeNotifier {
   final PromocionesCercanasRepository _promocionesService;
   final NotificacionPromocionGateway _notificaciones;
   final ControlNotificacionesPromocion _control;
+  final ProximidadValidadaService? _proximidad;
   final HistorialNotificacionesPromocion _historial;
   final PreferenciasAlertasProximidadRepository _preferencias;
   final FreshLocationPushEvaluator _pushEvaluator;
   final FcmEnvironmentPolicy _pushPolicy;
   final DateTime Function() _ahora;
   final String? Function() _usuarioId;
+  final Session? Function() _sesionActual;
   final Duration intervalo;
   final Duration edadMaximaUbicacion;
   final double precisionMaximaMetros;
@@ -163,6 +190,7 @@ class MonitorProximidadController extends ChangeNotifier {
   Future<void> _iniciarInterno() async {
     if (_disposed) return;
     _preferenciasSuscripcion ??= _preferencias.cambios.listen((configuracion) {
+      _generacionRadar++;
       if (_radarActivo && _radarVisible && _appEnPrimerPlano) {
         unawaited(iniciar());
       }
@@ -206,10 +234,30 @@ class MonitorProximidadController extends ChangeNotifier {
     _consultando = true;
     final generacion = _generacionRadar;
     final usuarioAlInicio = _usuarioId();
+    final proximidad = BillingFunctionalOptions.radarValidado
+        ? _proximidad
+        : null;
+    final sesionOriginal = proximidad == null ? null : _sesionActual();
+    bool sesionVigente() =>
+        _sesionSigueVigente(usuarioAlInicio) &&
+        !SessionNotificationBarrier.blocked &&
+        (proximidad == null ||
+            SessionNotificationBarrier.sameSession(
+              sesionOriginal,
+              _sesionActual(),
+            ));
+    bool radarVigente() =>
+        sesionVigente() &&
+        (!mostrarEnRadar ||
+            (_radarActivo &&
+                _radarVisible &&
+                _appEnPrimerPlano &&
+                generacion == _generacionRadar));
 
     try {
+      if (proximidad != null && !mostrarEnRadar) return;
       final configuracion = await _preferencias.cargar();
-      if (!_sesionSigueVigente(usuarioAlInicio)) return;
+      if (!sesionVigente()) return;
       if (!configuracion.activadas &&
           !(configuracion.pushPromocionesActivadas && _pushPolicy.enabled) &&
           !mostrarEnRadar) {
@@ -240,7 +288,7 @@ class MonitorProximidadController extends ChangeNotifier {
         final estado =
             await (servicioNotificaciones as DiagnosticoPermisoNotificaciones)
                 .consultarEstadoDetallado();
-        if (!_sesionSigueVigente(usuarioAlInicio)) return;
+        if (!sesionVigente()) return;
         if (estado != EstadoPermisoNotificaciones.concedido) {
           _ultimoResultadoDiagnostico = switch (estado) {
             EstadoPermisoNotificaciones.denegado ||
@@ -256,7 +304,7 @@ class MonitorProximidadController extends ChangeNotifier {
         }
       } else if (!mostrarEnRadar) {
         final permiso = await _notificaciones.tienePermisoParaNotificar();
-        if (!_sesionSigueVigente(usuarioAlInicio)) return;
+        if (!sesionVigente()) return;
         if (!permiso) {
           _ultimoResultadoDiagnostico = 'permiso_notificaciones_pendiente';
           return;
@@ -267,7 +315,7 @@ class MonitorProximidadController extends ChangeNotifier {
         final disponible =
             await (servicioNotificaciones as DiagnosticoCanalNotificaciones)
                 .canalPromocionesDisponible();
-        if (!_sesionSigueVigente(usuarioAlInicio)) return;
+        if (!sesionVigente()) return;
         if (disponible == false) {
           _ultimoResultadoDiagnostico = 'canal_notificaciones_bloqueado';
           return;
@@ -278,8 +326,19 @@ class MonitorProximidadController extends ChangeNotifier {
         return;
       }
 
-      final resultado = await _ubicacionService.obtenerUbicacion();
-      if (!_sesionSigueVigente(usuarioAlInicio)) return;
+      final fuenteUbicacion = _ubicacionService;
+      Future<bool> precisionPermitida() async =>
+          fuenteUbicacion is! PrecisionUbicacionService ||
+          await (fuenteUbicacion as PrecisionUbicacionService)
+                  .ubicacionPrecisa() !=
+              false;
+      if (proximidad != null && !await precisionPermitida()) {
+        _ultimoResultadoDiagnostico = 'ubicacion_imprecisa_o_desactualizada';
+        return;
+      }
+      if (!sesionVigente()) return;
+      final resultado = await fuenteUbicacion.obtenerUbicacion();
+      if (!sesionVigente()) return;
       if (resultado.estado != EstadoUbicacion.disponible) {
         if (mostrarEnRadar) {
           _promocionesRadar = const [];
@@ -306,7 +365,18 @@ class MonitorProximidadController extends ChangeNotifier {
       final ubicacion = resultado.ubicacion!;
       late final List<PromocionDestacadaModel> promociones;
       final servicioPromociones = _promocionesService;
-      if (servicioPromociones is PromocionesCercanasDiagnosticoRepository) {
+      if (proximidad case final servidor?) {
+        if (usuarioAlInicio == null) return;
+        promociones = await servidor.candidatas(
+          ubicacion,
+          configuracion.radioMetros,
+        );
+        if (!radarVigente()) return;
+        if (promociones.isEmpty) {
+          _ultimoResultadoDiagnostico = 'sin_promociones_en_radio';
+        }
+      } else if (servicioPromociones
+          is PromocionesCercanasDiagnosticoRepository) {
         final diagnostico =
             await (servicioPromociones
                     as PromocionesCercanasDiagnosticoRepository)
@@ -315,7 +385,7 @@ class MonitorProximidadController extends ChangeNotifier {
                   longitudUsuario: ubicacion.longitud,
                   radioUsuarioMetros: configuracion.radioMetros,
                 );
-        if (!_sesionSigueVigente(usuarioAlInicio)) return;
+        if (!sesionVigente()) return;
         promociones = diagnostico.promocionesEnRadio;
         if (diagnostico.promocionesVigentes == 0) {
           _ultimoResultadoDiagnostico = 'sin_promociones_vigentes';
@@ -328,7 +398,7 @@ class MonitorProximidadController extends ChangeNotifier {
           longitudUsuario: ubicacion.longitud,
           radioUsuarioMetros: configuracion.radioMetros,
         );
-        if (!_sesionSigueVigente(usuarioAlInicio)) return;
+        if (!sesionVigente()) return;
         if (promociones.isEmpty) {
           _ultimoResultadoDiagnostico = 'sin_promociones_elegibles';
         }
@@ -363,7 +433,7 @@ class MonitorProximidadController extends ChangeNotifier {
         _publicarEstado();
       }
       final politica = await _preferencias.cargar();
-      if (!_sesionSigueVigente(usuarioAlInicio)) return;
+      if (!sesionVigente()) return;
       if (!politica.activadas &&
           !(politica.pushPromocionesActivadas && _pushPolicy.enabled)) {
         _ultimoResultadoDiagnostico = 'alertas_desactivadas_o_permiso_revocado';
@@ -385,7 +455,7 @@ class MonitorProximidadController extends ChangeNotifier {
           accuracyMeters: ubicacion.precisionMetros!,
           observedAt: capturadaEn,
         );
-        if (!_sesionSigueVigente(usuarioAlInicio)) return;
+        if (!sesionVigente()) return;
         _ultimoResultadoDiagnostico = 'evaluacion_push_solicitada';
         return;
       }
@@ -400,7 +470,7 @@ class MonitorProximidadController extends ChangeNotifier {
       }
       if (mostrarEnRadar) {
         final permiso = await _notificaciones.tienePermisoParaNotificar();
-        if (!_sesionSigueVigente(usuarioAlInicio)) return;
+        if (!sesionVigente()) return;
         if (!permiso) {
           _ultimoResultadoDiagnostico = 'permiso_notificaciones_pendiente';
           return;
@@ -423,7 +493,7 @@ class MonitorProximidadController extends ChangeNotifier {
       );
 
       for (final promocion in notificables) {
-        if (!_sesionSigueVigente(usuarioAlInicio)) return;
+        if (!sesionVigente()) return;
         if (mostrarEnRadar &&
             (!_radarActivo ||
                 !_radarVisible ||
@@ -434,7 +504,7 @@ class MonitorProximidadController extends ChangeNotifier {
         // Una persona puede revocar consentimiento o permiso mientras se
         // consulta el backend. Verificar justo antes de publicar el aviso.
         final vigente = await _preferencias.cargar();
-        if (!_sesionSigueVigente(usuarioAlInicio)) return;
+        if (!sesionVigente()) return;
         if (!vigente.activadas ||
             vigente.horarioDescanso?.contiene(_ahora()) == true ||
             _control.notificacionesRecientes.length >=
@@ -444,22 +514,87 @@ class MonitorProximidadController extends ChangeNotifier {
           return;
         }
         final permiso = await _notificaciones.tienePermisoParaNotificar();
-        if (!_sesionSigueVigente(usuarioAlInicio)) return;
+        if (!sesionVigente()) return;
         if (!permiso) {
           _ultimoResultadoDiagnostico =
               'alertas_desactivadas_o_permiso_revocado';
           return;
         }
         final servicio = _notificaciones;
-        final mostrada = servicio is NotificacionPromocionConSesionVigente
-            ? await (servicio as NotificacionPromocionConSesionVigente)
-                  .mostrarPromocionSiSesionVigente(
-                    promocion,
-                    sesionVigente: () =>
-                        !_disposed && _usuarioId() == usuarioAlInicio,
-                  )
-            : await servicio.mostrarPromocion(promocion);
-        if (!_sesionSigueVigente(usuarioAlInicio)) return;
+        final servidor = proximidad;
+        String? reserva;
+        var autorizada = false;
+        if (servidor != null) {
+          if (!radarVigente() ||
+              !_ubicacionEsSuficientementePrecisa(ubicacion)) {
+            return;
+          }
+          reserva = await servidor.reservarRadar(
+            promocion.id,
+            ubicacion,
+            _ahora(),
+          );
+          if (reserva == null) {
+            _ultimoResultadoDiagnostico = 'sin_reserva_servidor';
+            continue;
+          }
+        }
+        var mostrada = false;
+        try {
+          if (!radarVigente()) return;
+          var contenido = promocion;
+          if (servidor != null) {
+            final ficha = await servidor.autorizar(reserva!);
+            if (ficha == null ||
+                ficha['promotion_id'] != promocion.id ||
+                ficha['establishment_id'] != promocion.establecimientoId) {
+              _ultimoResultadoDiagnostico = 'notificacion_bloqueada';
+              continue;
+            }
+            autorizada = true;
+            contenido = PromocionDestacadaModel(
+              id: promocion.id,
+              establecimientoId: promocion.establecimientoId,
+              establecimientoNombre: ficha['negocio'] as String,
+              titulo: ficha['titulo'] as String,
+              descripcion: '',
+              categoriaNombre: promocion.categoriaNombre,
+              fechaInicio: promocion.fechaInicio,
+              fechaFin: promocion.fechaFin,
+              radioAlertaMetros: promocion.radioAlertaMetros,
+              latitud: promocion.latitud,
+              longitud: promocion.longitud,
+            );
+            if (!radarVigente() ||
+                !_ubicacionEsSuficientementePrecisa(ubicacion) ||
+                !(await _preferencias.cargar()).activadas ||
+                !await precisionPermitida() ||
+                await fuenteUbicacion.consultarEstadoPermiso() !=
+                    EstadoUbicacion.disponible ||
+                !radarVigente()) {
+              return;
+            }
+          }
+          mostrada = servicio is NotificacionPromocionConSesionVigente
+              ? await (servicio as NotificacionPromocionConSesionVigente)
+                    .mostrarPromocionSiSesionVigente(
+                      contenido,
+                      sesionVigente: radarVigente,
+                    )
+              : await servicio.mostrarPromocion(contenido);
+        } finally {
+          if (servidor != null &&
+              reserva != null &&
+              autorizada &&
+              sesionVigente()) {
+            try {
+              await servidor.finalizar(reserva, mostrada);
+            } catch (_) {
+              // Un resultado de red incierto conserva la reserva y evita duplicados.
+            }
+          }
+        }
+        if (!sesionVigente()) return;
         if (!mostrada) {
           _ultimoResultadoDiagnostico = 'notificacion_bloqueada';
           continue;

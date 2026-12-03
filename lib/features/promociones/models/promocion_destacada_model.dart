@@ -15,6 +15,9 @@ class PromocionDestacadaModel {
     this.imagenRutaStorage,
     this.urlImagen,
     this.distanciaMetros,
+    this.asignacionId,
+    this.vencePatrocinio,
+    this.exposicion,
   });
 
   final String id;
@@ -32,6 +35,14 @@ class PromocionDestacadaModel {
   final double longitud;
   final bool activa;
   final double? distanciaMetros;
+  final String? asignacionId;
+  final DateTime? vencePatrocinio;
+  final String? exposicion;
+
+  bool patrocinioVigenteEn(DateTime ahora) =>
+      activa &&
+      estaVigenteEn(ahora) &&
+      (vencePatrocinio == null || ahora.isBefore(vencePatrocinio!));
 
   bool estaVigenteEn(DateTime ahora) {
     return !ahora.isBefore(fechaInicio) && !ahora.isAfter(fechaFin);
@@ -72,6 +83,9 @@ class PromocionDestacadaModel {
       latitud: latitud,
       longitud: longitud,
       activa: activa,
+      asignacionId: asignacionId,
+      vencePatrocinio: vencePatrocinio,
+      exposicion: exposicion,
       distanciaMetros: distanciaMetros ?? this.distanciaMetros,
     );
   }
@@ -99,6 +113,12 @@ class PromocionDestacadaModel {
       latitud: (establecimiento['latitud'] as num).toDouble(),
       longitud: (establecimiento['longitud'] as num).toDouble(),
       activa: datos['activa'] as bool? ?? true,
+      distanciaMetros: (datos['distancia_metros'] as num?)?.toDouble(),
+      asignacionId: datos['asignacion_id'] as String?,
+      exposicion: datos['exposicion'] as String?,
+      vencePatrocinio: DateTime.tryParse(
+        datos['vence_patrocinio'] as String? ?? '',
+      ),
     );
   }
 }

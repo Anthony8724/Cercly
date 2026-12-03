@@ -25,6 +25,8 @@ class ExplorarScreen extends StatelessWidget {
     this.onPerfil,
     this.onVerPromociones,
     this.cargarPromociones,
+    this.patrocinioRemoto = false,
+    this.visible = true,
     this.resolverEstablecimiento,
     this.crearDetalle,
     super.key,
@@ -34,19 +36,26 @@ class ExplorarScreen extends StatelessWidget {
   final VoidCallback? onPerfil;
   final VoidCallback? onVerPromociones;
   final CargarPromocionesExplorar? cargarPromociones;
+  final bool patrocinioRemoto, visible;
   final Future<EstablecimientoPublicoModel?> Function(String id)?
   resolverEstablecimiento;
   final CrearDetalleEstablecimiento? crearDetalle;
 
   void _abrirDetalle(
     BuildContext context,
-    EstablecimientoPublicoModel establecimiento,
-  ) {
+    EstablecimientoPublicoModel establecimiento, [
+    String? promocionId,
+    VoidCallback? alAbrirPromocion,
+  ]) {
     Navigator.of(context).push(
       MaterialPageRoute<void>(
         builder: (routeContext) =>
             crearDetalle?.call(routeContext, establecimiento) ??
-            DetalleEstablecimientoScreen(establecimiento: establecimiento),
+            DetalleEstablecimientoScreen(
+              establecimiento: establecimiento,
+              promocionInicialId: promocionId,
+              alAbrirPromocion: alAbrirPromocion,
+            ),
       ),
     );
   }
@@ -132,12 +141,23 @@ class ExplorarScreen extends StatelessWidget {
                                 ),
                               ),
                           ],
-                          // El carrusel queda reservado para contenido inyectado en evaluación.
-                          if (promocionesEvaluacion != null)
+                          if (promocionesEvaluacion != null || patrocinioRemoto)
                             PromocionesExplorar(
                               key: const ValueKey('destacadas-estables'),
                               establecimientos: controller.establecimientos,
                               cargarPromociones: promocionesEvaluacion,
+                              patrocinioRemoto: patrocinioRemoto,
+                              visible: !patrocinioRemoto || visible,
+                              categoriaId: controller.categoriaId,
+                              subcategoriaId: controller.subcategoriaId,
+                              busqueda: controller.busqueda,
+                              onOferta: (negocio, promocion, alAbrir) =>
+                                  _abrirDetalle(
+                                    context,
+                                    negocio,
+                                    promocion,
+                                    alAbrir,
+                                  ),
                               revisionRecarga: controller.revisionDestacadas,
                               resolverEstablecimiento: resolverEstablecimiento,
                               latitudUsuario: ubicacion?.latitud,

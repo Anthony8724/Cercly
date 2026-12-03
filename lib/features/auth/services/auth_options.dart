@@ -1,5 +1,8 @@
 import 'package:flutter/foundation.dart';
 
+import '../../../config/billing_license_options.dart';
+import '../../../config/billing_usb_options.dart';
+
 enum MetodoAcceso { google, microsoft, facebook, celular }
 
 class AuthOptions {
@@ -13,14 +16,21 @@ class AuthOptions {
     this.celular = const bool.fromEnvironment('AUTH_PHONE_ENABLED'),
   });
   final bool google, microsoft, facebook, celular;
-  bool disponible(MetodoAcceso metodo) => switch (metodo) {
-    MetodoAcceso.google => google,
-    MetodoAcceso.microsoft => microsoft,
-    MetodoAcceso.facebook => facebook,
-    MetodoAcceso.celular => celular,
-  };
+  bool disponible(MetodoAcceso metodo) =>
+      !BillingLicenseOptions.enabled &&
+      !BillingUsbOptions.enabled &&
+      switch (metodo) {
+        MetodoAcceso.google => google,
+        MetodoAcceso.microsoft => microsoft,
+        MetodoAcceso.facebook => facebook,
+        MetodoAcceso.celular => celular,
+      };
   static String redirect({bool web = kIsWeb, Uri? base}) => web
       ? (base ?? Uri.base).toString().split(RegExp(r'[?#]')).first
+      : BillingUsbOptions.enabled
+      ? BillingUsbOptions.redirect
+      : BillingLicenseOptions.enabled
+      ? BillingLicenseOptions.redirect
       : const bool.fromEnvironment('CERCLY_STAGING')
       ? 'com.cercly.cercly.staging://auth-callback/'
       : 'com.cercly.cercly://auth-callback/';

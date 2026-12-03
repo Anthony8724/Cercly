@@ -6,6 +6,8 @@ import 'package:http/http.dart' show ClientException;
 import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:flutter/foundation.dart';
 
+import '../../../config/actualizacion_103.dart';
+import '../../../config/billing_functional_options.dart';
 import 'auth_options.dart';
 import 'profile_service.dart';
 import '../../notificaciones/push/fcm_push_service.dart';
@@ -271,7 +273,8 @@ class AuthService {
     try {
       if (retirePromotionalPush case final revoke?) {
         await revoke().timeout(const Duration(seconds: 5));
-      } else if (_client == null) {
+      } else if (_client == null &&
+          (!BillingFunctionalOptions.enabled || Actualizacion103.habilitada)) {
         await FcmPushService.shared.retireBeforeSignOut().timeout(
           const Duration(seconds: 5),
         );

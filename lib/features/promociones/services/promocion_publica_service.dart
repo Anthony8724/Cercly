@@ -268,7 +268,7 @@ class PromocionPublicaService
     final ruta = promocion.imagenRutaStorage;
 
     if (resolverImagen && ruta != null && ruta.isNotEmpty) {
-      urlImagen = await _crearUrlTemporal(ruta);
+      urlImagen = await crearUrlTemporal(ruta);
     }
 
     double? distanciaMetros;
@@ -288,11 +288,11 @@ class PromocionPublicaService
     );
   }
 
-  Future<String?> _crearUrlTemporal(String ruta) async {
+  Future<String?> crearUrlTemporal(String ruta, {int segundos = 3600}) async {
     try {
       return await _supabase.storage
           .from(bucketPromociones)
-          .createSignedUrl(ruta, 3600);
+          .createSignedUrl(ruta, segundos);
     } catch (_) {
       return null;
     }

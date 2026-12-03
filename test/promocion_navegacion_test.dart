@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:cercly/features/explorar/widgets/promociones_explorar.dart';
+import 'package:cercly/features/explorar/screens/detalle_establecimiento_screen.dart';
 import 'package:cercly/features/establecimientos/models/establecimiento_publico_model.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -82,6 +83,51 @@ void main() {
       );
       expect(intentos, 2);
       expect(abiertos, 0);
+    },
+  );
+
+  testWidgets(
+    'la apertura se emite al montar el detalle correcto una sola vez',
+    (tester) async {
+      var aperturas = 0;
+      final oferta = PromocionPublicaModel(
+        id: 'patrocinada',
+        titulo: 'Promoción sintética',
+        descripcion: '',
+        fechaInicio: DateTime(2026, 1, 1),
+        fechaFin: DateTime(2027, 1, 1),
+        radioAlertaMetros: 100,
+      );
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Builder(
+            builder: (context) => Scaffold(
+              body: TextButton(
+                onPressed: () => Navigator.of(context).push<void>(
+                  MaterialPageRoute(
+                    builder: (_) => DetalleEstablecimientoScreen(
+                      establecimiento: fixtures.establecimiento().copiarCon(
+                        promociones: [oferta],
+                      ),
+                      promocionInicialId: oferta.id,
+                      alAbrirPromocion: () => aperturas++,
+                      cargarHorario: (_) async => const {},
+                    ),
+                  ),
+                ),
+                child: const Text('Abrir oferta'),
+              ),
+            ),
+          ),
+        ),
+      );
+      expect(aperturas, 0);
+      await tester.tap(find.text('Abrir oferta'));
+      await tester.pumpAndSettle();
+      expect(aperturas, 1);
+      expect(find.text('Promoción sintética'), findsOneWidget);
+      await tester.pump();
+      expect(aperturas, 1);
     },
   );
 }

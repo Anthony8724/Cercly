@@ -24,6 +24,7 @@ class NavegacionPrincipalScreen extends StatefulWidget {
     this.inicializarController = true,
     this.mostrarTilesMapa = true,
     this.cargarPromociones,
+    this.patrocinioRemoto = false,
     this.resolverEstablecimiento,
     this.crearDetalle,
     super.key,
@@ -37,6 +38,7 @@ class NavegacionPrincipalScreen extends StatefulWidget {
   final bool inicializarController;
   final bool mostrarTilesMapa;
   final CargarPromocionesExplorar? cargarPromociones;
+  final bool patrocinioRemoto;
   final Future<EstablecimientoPublicoModel?> Function(String id)?
   resolverEstablecimiento;
   final CrearDetalleEstablecimiento? crearDetalle;
@@ -107,6 +109,8 @@ class _NavegacionPrincipalScreenState extends State<NavegacionPrincipalScreen>
             onPerfil: () => _seleccionarPestana(3),
             onVerPromociones: () => _seleccionarPestana(1),
             cargarPromociones: widget.cargarPromociones,
+            patrocinioRemoto: widget.patrocinioRemoto,
+            visible: _indice == 0,
             resolverEstablecimiento: widget.resolverEstablecimiento,
             crearDetalle: widget.crearDetalle,
           ),
@@ -122,6 +126,10 @@ class _NavegacionPrincipalScreenState extends State<NavegacionPrincipalScreen>
                         : null;
                     return PromocionesScreen(
                       cargarPromociones: widget.cargarPromociones,
+                      patrocinioRemoto: widget.patrocinioRemoto,
+                      patrocinioVisible: _indice == 1,
+                      categoriaPatrocinio: _controller.categoriaId,
+                      subcategoriaPatrocinio: _controller.subcategoriaId,
                       latitudUsuario: posicion?.latitud,
                       longitudUsuario: posicion?.longitud,
                       radioMaximoMetros: posicion == null

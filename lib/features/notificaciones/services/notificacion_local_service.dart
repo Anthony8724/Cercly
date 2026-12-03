@@ -8,7 +8,6 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 
 import '../../promociones/models/promocion_destacada_model.dart';
 import 'session_notification_barrier.dart';
-import 'production_geofencing_service.dart';
 
 abstract interface class NotificacionPromocionGateway {
   Future<void> inicializar();
@@ -67,6 +66,7 @@ class NotificacionLocalService
   NotificacionLocalService({
     FlutterLocalNotificationsPlugin? plugin,
     this.alAbrirEstablecimiento,
+    this.alAbrirPromocion,
   }) : _plugin = plugin ?? FlutterLocalNotificationsPlugin();
 
   static const _canalId = 'promociones_cercanas';
@@ -76,6 +76,8 @@ class NotificacionLocalService
 
   final FlutterLocalNotificationsPlugin _plugin;
   final Future<void> Function(String establecimientoId)? alAbrirEstablecimiento;
+  final Future<void> Function(String promocion, String negocio, String sesion)?
+  alAbrirPromocion;
   bool _inicializado = false;
   bool _detalleInicioProcesado = false;
 
@@ -132,10 +134,7 @@ class NotificacionLocalService
       try {
         final detalle = await _plugin.getNotificationAppLaunchDetails();
         if (detalle?.didNotificationLaunchApp ?? false) {
-          final id = establecimientoIdDesdePayload(
-            detalle?.notificationResponse?.payload,
-          );
-          if (id != null) await alAbrirEstablecimiento?.call(id);
+          await _abrirPayload(detalle?.notificationResponse?.payload);
         }
       } catch (error, stackTrace) {
         _registrarFalloSeguro('launch_details', error, stackTrace);
@@ -338,27 +337,6 @@ class NotificacionLocalService
       return false;
     }
 
-    if (ProductionGeofencingService.enabledBuild) {
-      try {
-        final reserva =
-            await const MethodChannel(ProductionGeofencingService.channelName)
-                .invokeMethod<String>('reserveForegroundSlot', {
-                  'promotionId': promocion.id,
-                  'businessId': promocion.establecimientoId,
-                  'userId': Supabase.instance.client.auth.currentUser?.id ?? '',
-                });
-        if (ProductionGeofencingService.enabledBuild && reserva != 'reserved') {
-          return false;
-        }
-        if (reserva == 'cooldown' || reserva == 'blocked') return false;
-      } on MissingPluginException {
-        if (ProductionGeofencingService.enabledBuild) return false;
-        // Tests y plataformas sin el módulo nativo conservan el control Dart.
-      } on PlatformException catch (error, stackTrace) {
-        _registrarFalloSeguro('geofence_shared_cooldown', error, stackTrace);
-        return false;
-      }
-    }
     if (SessionNotificationBarrier.blocked ||
         (sesionVigente != null && !sesionVigente())) {
       return false;
@@ -390,6 +368,12 @@ class NotificacionLocalService
       ),
     );
 
+    final sesion = alAbrirPromocion == null
+        ? null
+        : SessionNotificationBarrier.sessionId(
+            Supabase.instance.client.auth.currentSession,
+          );
+    if (alAbrirPromocion != null && sesion == null) return false;
     await _plugin.show(
       id: _idEstable(promocion.id),
       title: simulada
@@ -397,7 +381,9 @@ class NotificacionLocalService
           : 'Promoción cerca de ti',
       body: simulada ? 'SIMULACIÓN QA · $cuerpo' : cuerpo,
       notificationDetails: detalles,
-      payload: promocion.establecimientoId,
+      payload: sesion == null
+          ? promocion.establecimientoId
+          : 'proximidad|${promocion.id}|${promocion.establecimientoId}|$sesion',
     );
     return true;
   }
@@ -409,10 +395,17 @@ class NotificacionLocalService
   }
 
   void _procesarRespuesta(NotificationResponse respuesta) {
-    final id = establecimientoIdDesdePayload(respuesta.payload);
-    if (id != null && alAbrirEstablecimiento != null) {
-      unawaited(alAbrirEstablecimiento!(id));
+    unawaited(_abrirPayload(respuesta.payload));
+  }
+
+  Future<void> _abrirPayload(String? payload) async {
+    final partes = payload?.split('|');
+    if (partes != null && partes.length == 4 && partes.first == 'proximidad') {
+      await alAbrirPromocion?.call(partes[1], partes[2], partes[3]);
+      return;
     }
+    final id = establecimientoIdDesdePayload(payload);
+    if (id != null) await alAbrirEstablecimiento?.call(id);
   }
 
   int _idEstable(String valor) {

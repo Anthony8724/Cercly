@@ -118,9 +118,9 @@ class _PushPromotionsSectionState extends State<PushPromotionsSection> {
       await showDialog<bool>(
         context: context,
         builder: (context) => AlertDialog(
-          title: const Text('Notificaciones push de promociones'),
+          title: const Text('Avisos de proximidad por Firebase'),
           content: const Text(
-            'Aceptas recibir promociones por notificación. Para decidir si hay una oferta cercana, Cercly enviará una ubicación reciente únicamente cuando el Radar esté activo y Mapa visible. La posición debe tener menos de 2 minutos y precisión de hasta 100 m; no se guarda como historial. No se usa ubicación en segundo plano.',
+            'Cercly enviará una ubicación reciente cuando el Radar esté activo y el Mapa esté visible para comprobar si tienes una promoción gratuita cerca. La ubicación no se conserva como historial ni se usa para segmentar publicidad. Firebase entrega un aviso de Cercly. Puedes desactivarlo aquí o en Ajustes de Android.',
           ),
           actions: [
             TextButton(
@@ -147,7 +147,7 @@ class _PushPromotionsSectionState extends State<PushPromotionsSection> {
           contentPadding: EdgeInsets.zero,
           value: _enabled,
           onChanged: _loading || _busy ? null : _change,
-          title: const Text('Push de promociones'),
+          title: const Text('Avisos gratuitos por Firebase'),
           subtitle: Text(
             _enabled
                 ? 'Se comparte el mismo límite de alertas entre tus dispositivos.'

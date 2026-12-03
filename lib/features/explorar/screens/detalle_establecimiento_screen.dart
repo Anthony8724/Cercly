@@ -33,6 +33,8 @@ typedef CrearPantallaReclamo = Widget Function(String establecimientoId);
 class DetalleEstablecimientoScreen extends StatefulWidget {
   const DetalleEstablecimientoScreen({
     required this.establecimiento,
+    this.promocionInicialId,
+    this.alAbrirPromocion,
     this.mapasService,
     this.ubicacionService,
     this.rutaService,
@@ -46,6 +48,8 @@ class DetalleEstablecimientoScreen extends StatefulWidget {
   });
 
   final EstablecimientoPublicoModel establecimiento;
+  final String? promocionInicialId;
+  final VoidCallback? alAbrirPromocion;
   final MapasExternosService? mapasService;
   final UbicacionService? ubicacionService;
   final RutaService? rutaService;
@@ -69,6 +73,7 @@ class _DetalleEstablecimientoScreenState
   EstadoHorario? _estadoHorario;
   bool _cargandoHorario = true;
   bool _abriendoRuta = false;
+  final _promocionInicial = GlobalKey();
 
   EstablecimientoPublicoModel get establecimiento => widget.establecimiento;
 
@@ -76,6 +81,17 @@ class _DetalleEstablecimientoScreenState
   void initState() {
     super.initState();
     _cargarEstadoHorario();
+    if (widget.promocionInicialId != null) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        final destino = _promocionInicial.currentContext;
+        if (mounted && destino != null) {
+          Scrollable.ensureVisible(destino, alignment: 0.1);
+          if (ModalRoute.of(context)?.isCurrent == true) {
+            widget.alAbrirPromocion?.call();
+          }
+        }
+      });
+    }
   }
 
   Future<void> _cargarEstadoHorario() async {
@@ -504,7 +520,12 @@ class _DetalleEstablecimientoScreenState
                       ),
                       const SizedBox(height: 12),
                       for (final promocion in establecimiento.promociones)
-                        _PromocionCard(promocion: promocion),
+                        _PromocionCard(
+                          key: promocion.id == widget.promocionInicialId
+                              ? _promocionInicial
+                              : null,
+                          promocion: promocion,
+                        ),
                     ],
                   ],
                 ),
@@ -863,7 +884,7 @@ class _ReclamoCard extends StatelessWidget {
 }
 
 class _PromocionCard extends StatelessWidget {
-  const _PromocionCard({required this.promocion});
+  const _PromocionCard({required this.promocion, super.key});
 
   final PromocionPublicaModel promocion;
 

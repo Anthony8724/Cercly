@@ -10,6 +10,7 @@ import '../../../sky/sky_theme.dart';
 import '../../establecimientos/models/establecimiento_publico_model.dart';
 import '../../establecimientos/services/establecimiento_publico_service.dart';
 import '../../explorar/screens/detalle_establecimiento_screen.dart';
+import '../../explorar/widgets/promociones_explorar.dart';
 import '../models/promocion_destacada_model.dart';
 import '../services/promocion_publica_service.dart';
 
@@ -17,6 +18,12 @@ import '../services/promocion_publica_service.dart';
 class PromocionesScreen extends StatefulWidget {
   const PromocionesScreen({
     this.cargarPromociones,
+    this.patrocinioRemoto = false,
+    this.patrocinioVisible = true,
+    this.categoriaPatrocinio,
+    this.subcategoriaPatrocinio,
+    this.cargarPatrocinios,
+    this.validarPatrocinio,
     this.ciudad = 'Tulcán',
     this.provincia = 'Carchi',
     this.latitudUsuario,
@@ -28,6 +35,10 @@ class PromocionesScreen extends StatefulWidget {
   });
 
   final Future<List<PromocionDestacadaModel>> Function()? cargarPromociones;
+  final bool patrocinioRemoto, patrocinioVisible;
+  final String? categoriaPatrocinio, subcategoriaPatrocinio;
+  final CargarPromocionesExplorar? cargarPatrocinios;
+  final Future<bool> Function(String id)? validarPatrocinio;
   final String ciudad;
   final String provincia;
   final double? latitudUsuario;
@@ -156,13 +167,7 @@ class _PromocionesScreenState extends State<PromocionesScreen> {
         );
         return;
       }
-      await Navigator.of(context).push(
-        MaterialPageRoute<void>(
-          builder: (routeContext) =>
-              widget.crearDetalle?.call(routeContext, establecimiento) ??
-              DetalleEstablecimientoScreen(establecimiento: establecimiento),
-        ),
-      );
+      await _abrirDetalle(establecimiento);
     } catch (_) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
@@ -175,6 +180,22 @@ class _PromocionesScreenState extends State<PromocionesScreen> {
       if (mounted) setState(() => _abriendoEstablecimiento = null);
     }
   }
+
+  Future<void> _abrirDetalle(
+    EstablecimientoPublicoModel establecimiento, [
+    String? promocionId,
+    VoidCallback? alAbrirPromocion,
+  ]) => Navigator.of(context).push<void>(
+    MaterialPageRoute<void>(
+      builder: (routeContext) =>
+          widget.crearDetalle?.call(routeContext, establecimiento) ??
+          DetalleEstablecimientoScreen(
+            establecimiento: establecimiento,
+            promocionInicialId: promocionId,
+            alAbrirPromocion: alAbrirPromocion,
+          ),
+    ),
+  );
 
   List<PromocionDestacadaModel> get _resultados {
     final ahora = DateTime.now();
@@ -255,6 +276,29 @@ class _PromocionesScreenState extends State<PromocionesScreen> {
                     ),
                   ),
                   const SizedBox(height: 18),
+                  if (widget.patrocinioRemoto)
+                    PromocionesExplorar(
+                      titulo: 'Promociones patrocinadas',
+                      superficie: 'promociones',
+                      patrocinioRemoto: true,
+                      cargarPromociones: widget.cargarPatrocinios,
+                      validarPatrocinio: widget.validarPatrocinio,
+                      visible: widget.patrocinioVisible,
+                      establecimientos: const [],
+                      onEstablecimiento: _abrirDetalle,
+                      onOferta: _abrirDetalle,
+                      resolverEstablecimiento: widget.resolverEstablecimiento,
+                      ciudad: widget.ciudad,
+                      provincia: widget.provincia,
+                      latitudUsuario: widget.latitudUsuario,
+                      longitudUsuario: widget.longitudUsuario,
+                      radioMaximoMetros: widget.radioMaximoMetros,
+                      categoriaId: widget.categoriaPatrocinio,
+                      subcategoriaId: widget.subcategoriaPatrocinio,
+                      busqueda: _busqueda,
+                      revisionRecarga: _versionCarga,
+                    ),
+                  if (widget.patrocinioRemoto) const SizedBox(height: 16),
                   if (_cargando)
                     const Padding(
                       padding: EdgeInsets.symmetric(vertical: 32),

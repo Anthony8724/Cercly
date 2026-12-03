@@ -1,3 +1,4 @@
+import '../../notificaciones/services/production_geofencing_service.dart';
 import '../../ugc/ugc_screen.dart';
 
 import 'package:flutter/material.dart';
@@ -251,8 +252,7 @@ class ConfiguracionCuentaScreen extends StatelessWidget {
               const SizedBox(height: 12),
               const AlertasProximidadSection(),
               const SizedBox(height: 12),
-              if (const bool.fromEnvironment('CERCLY_PRIVATE_PROXIMITY') ||
-                  const bool.fromEnvironment('CERCLY_STAGING'))
+              if (ProductionGeofencingService.enabledBuild)
                 const ProductionProximitySection(),
             ],
           ),

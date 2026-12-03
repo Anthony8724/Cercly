@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 
+import '../../../config/actualizacion_103.dart';
 import '../services/production_geofencing_service.dart';
 
 class ProductionProximitySection extends StatefulWidget {
@@ -48,7 +49,7 @@ class _ProductionProximitySectionState extends State<ProductionProximitySection>
       builder: (context) => AlertDialog(
         title: const Text('Alertas aunque Cercly esté cerrada'),
         content: const Text(
-          'En Staging privado, si activas esta prueba, Android detectará entradas a zonas de promociones mientras Cercly está en segundo plano. Se consulta la promoción vigente y se valida la ubicación del evento; no se guarda un recorrido ni se mantiene GPS continuo. El permiso de ubicación en segundo plano es separado y revocable. Android puede retrasar o impedir alertas. Esta función experimental no está habilitada para publicación en Google Play.',
+          'Cercly recopila tu ubicación, incluso cuando la aplicación está cerrada o no se está usando, para avisarte gratis de promociones orgánicas cercanas. Al entrar en una zona, se usa tu posición para confirmar la cercanía y consultar la promoción vigente. No registramos recorridos ni usamos esta ubicación para segmentar anuncios. Puedes desactivar estas alertas y revocar el permiso en Ajustes.',
         ),
         actions: [
           TextButton(
@@ -104,8 +105,18 @@ class _ProductionProximitySectionState extends State<ProductionProximitySection>
     if (!ProductionGeofencingService.enabledBuild) {
       return const SizedBox.shrink();
     }
+    final disponible =
+        !Actualizacion103.geofencingIncluido ||
+        context
+                .dependOnInheritedWidgetOfExactType<Actualizacion103Scope>()
+                ?.notifier
+                ?.value
+                .geofencing ==
+            true;
     String state(String key) => _status[key] == true ? 'sí' : 'no';
     final checked = _status['checkedAt'] as int? ?? 0;
+    final permisosPrevios =
+        _status['precise'] == true && _status['notifications'] == true;
     return Card(
       child: Padding(
         padding: const EdgeInsets.all(16),
@@ -117,7 +128,7 @@ class _ProductionProximitySectionState extends State<ProductionProximitySection>
               style: TextStyle(fontWeight: FontWeight.bold),
             ),
             const Text(
-              'Opcionales · candidata privada. Registra hasta 20 zonas cercanas; actualiza al abrir Cercly o con el botón. Sin conexión se omiten los avisos. Si cambias de ciudad, vuelve a actualizar las zonas.',
+              'Alertas gratuitas y opcionales. Cercly registra hasta 20 zonas cercanas. Los avisos dependen de Android y requieren conexión. Si cambias de ciudad, actualiza las zonas.',
             ),
             Text(
               'Ubicación precisa: ${state('precise')}. Todo el tiempo: ${state('background')}. Notificaciones: ${state('notifications')}. Servicios de ubicación: ${state('location')}. Google Play Services: ${state('gms')}.',
@@ -132,15 +143,29 @@ class _ProductionProximitySectionState extends State<ProductionProximitySection>
               Text(
                 'Última comprobación: ${DateTime.fromMillisecondsSinceEpoch(checked)}. Resultado: ${_status['result']}.',
               ),
+            if (!disponible)
+              const Text(
+                'El servicio de segundo plano no está disponible temporalmente.',
+              ),
             if (_status['consent'] != true)
               FilledButton(
-                onPressed: _busy ? null : _activate,
+                onPressed: _busy || !disponible ? null : _activate,
                 child: const Text('Activar segundo plano'),
               )
             else ...[
-              if (_status['background'] != true)
+              if (!permisosPrevios)
                 OutlinedButton(
-                  onPressed: _busy
+                  onPressed: _busy || !disponible
+                      ? null
+                      : () => _run(() async {
+                          await _service.requestForegroundPermissions();
+                          return 'Permite la ubicación precisa y las notificaciones. Si Android ya no muestra el aviso, revisa los permisos en Ajustes.';
+                        }),
+                  child: const Text('Conceder permisos de ubicación y avisos'),
+                )
+              else if (_status['background'] != true)
+                OutlinedButton(
+                  onPressed: _busy || !disponible
                       ? null
                       : () => _run(() async {
                           await _service.requestBackgroundPermission();
@@ -148,8 +173,17 @@ class _ProductionProximitySectionState extends State<ProductionProximitySection>
                         }),
                   child: const Text('Configurar ubicación en segundo plano'),
                 ),
+              if (_status['foregroundAlerts'] != true)
+                const Text(
+                  'Activa las alertas del Radar para registrar zonas.',
+                ),
               FilledButton(
-                onPressed: _busy
+                onPressed:
+                    _busy ||
+                        !disponible ||
+                        !permisosPrevios ||
+                        _status['background'] != true ||
+                        _status['foregroundAlerts'] != true
                     ? null
                     : () => _run(() async {
                         final r = await _service.synchronize();

@@ -1,5 +1,15 @@
 -- Fixtures sintéticos. Corre únicamente contra el PostgreSQL local de Supabase.
 begin;
+-- Desde 20261126024942 los canales de proximidad están cerrados por defecto.
+-- Esta suite prueba la lógica de reservas, no el interruptor: los abre solo
+-- dentro de su transacción (rollback al final).
+-- El harness oficial ejecuta esta suite antes de 20261126024942; la tabla
+-- solo existe después. Sin ella, los canales no tienen interruptor.
+do $$ begin
+  if to_regclass('cercly_notification_private.proximidad_controles') is not null then
+    update cercly_notification_private.proximidad_controles set radar=true, geofencing=true, fcm=true;
+  end if;
+end $$;
 select plan(31);
 
 insert into auth.users(id, email, raw_user_meta_data, last_sign_in_at) values

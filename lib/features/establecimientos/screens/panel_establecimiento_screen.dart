@@ -20,7 +20,9 @@ import 'horarios_establecimiento_screen.dart';
 import 'registro_establecimiento_screen.dart';
 
 class PanelEstablecimientoScreen extends StatefulWidget {
-  const PanelEstablecimientoScreen({super.key});
+  const PanelEstablecimientoScreen({this.establecimientoId, super.key});
+
+  final String? establecimientoId;
 
   @override
   State<PanelEstablecimientoScreen> createState() =>
@@ -40,7 +42,13 @@ class _PanelEstablecimientoScreenState
   }
 
   void _cargarEstablecimientos() {
-    _establecimientosFuture = _service.listarEstablecimientosDelUsuario();
+    _establecimientosFuture = _cargarLista();
+  }
+
+  Future<List<EstablecimientoModel>> _cargarLista() async {
+    final negocios = await _service.listarEstablecimientosDelUsuario();
+    final id = widget.establecimientoId;
+    return id == null ? negocios : negocios.where((e) => e.id == id).toList();
   }
 
   Future<void> _recargar() async {
@@ -73,8 +81,7 @@ class _PanelEstablecimientoScreenState
 
   Future<void> _abrirInformacionEstablecimiento() async {
     try {
-      final establecimientos = await _service
-          .listarEstablecimientosDelUsuario();
+      final establecimientos = await _cargarLista();
 
       if (!mounted) {
         return;
@@ -95,6 +102,7 @@ class _PanelEstablecimientoScreenState
         seleccionado = establecimientos.first;
       } else {
         seleccionado = await showDialog<EstablecimientoModel>(
+          useRootNavigator: false,
           context: context,
           builder: (context) {
             return SimpleDialog(

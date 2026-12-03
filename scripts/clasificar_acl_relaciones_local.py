@@ -12,6 +12,24 @@ REVIEWED_DEFAULT_RELATIONS = {
     ('staging', 'importacion_establecimientos_osm_id_seq'): 'S',
 }
 
+REVIEWED_STAGING_103_DEFAULT_RELATIONS = {
+    ('cercly_account_private', 'ejecuciones_supresion'): ('r', 'postgres'),
+    ('cercly_account_private', 'planes_supresion'): ('r', 'postgres'),
+    ('cercly_account_private', 'politicas_supresion'): ('r', 'postgres'),
+    ('cercly_account_private', 'resultados_supresion'): ('r', 'postgres'),
+    ('cercly_account_private', 'sujetos_qa_supresion'): ('r', 'postgres'),
+    ('cercly_notification_private', 'fcm_retired_sessions'): ('r', 'postgres'),
+    ('cercly_rutas_privado', 'rutas_limites_usuarios'): ('r', 'postgres'),
+    ('realtime', 'schema_migrations'): ('r', 'supabase_admin'),
+}
+
+# Producción 1.0.3: tablas de 20261120034446 (ya aplicada en Producción) cuya ACL
+# explícita es exactamente acldefault('r', postgres). Identidad, tipo, dueño y RLS.
+REVIEWED_PRODUCTION_103_DEFAULT_RELATIONS = {
+    ('cercly_ugc_privado', name): ('r', 'postgres', True)
+    for name in ('aceptaciones', 'bloqueos', 'denuncias', 'normas', 'retirados', 'revisiones')
+}
+
 
 def relation_acl_decode_query(raw_acl, owner, kind):
     if kind not in ('r', 'p', 'v', 'm', 'S'):
@@ -62,6 +80,7 @@ def classify_null_acl_representation(source_relations, restored_relations,
             raise ValueError('MISSING_OR_INCONSISTENT_ACL_STORAGE')
         item = dict(schema=key[0], name=key[1], relkind=original_relation['relkind'],
                     source_owner=original_relation['owner'], restored_owner=raw['owner'],
+                    source_rls=original_relation.get('relrowsecurity'),
                     target_acl_is_null=raw['raw_acl'] is None,
                     source_explicit=original, target_explicit=actual,
                     classification='unresolved_or_security_difference')
@@ -87,11 +106,19 @@ def classify_null_acl_representation(source_relations, restored_relations,
 
 
 def verify_reviewed_representation(classification):
-    """El restaurador solo acepta los seis casos acreditados; ningún SQL correctivo."""
+    """Solo acepta identidades y propietarios acreditados; no ejecuta SQL."""
     for row in classification['classifications']:
         if row['classification'] != 'representation_explicit_vs_null_default':
             continue
         key = row['schema'], row['name']
-        if (REVIEWED_DEFAULT_RELATIONS.get(key) != row['relkind']
-                or row['source_owner'] != 'postgres' or row['restored_owner'] != 'postgres'):
+        if key in REVIEWED_PRODUCTION_103_DEFAULT_RELATIONS:
+            if (REVIEWED_PRODUCTION_103_DEFAULT_RELATIONS[key] != (row['relkind'], row['source_owner'], row.get('source_rls'))
+                    or row['restored_owner'] != row['source_owner']):
+                raise ValueError('UNREVIEWED_NULL_ACL_NORMALIZATION')
+            continue
+        expected = REVIEWED_STAGING_103_DEFAULT_RELATIONS.get(key)
+        if key in REVIEWED_DEFAULT_RELATIONS:
+            expected = (REVIEWED_DEFAULT_RELATIONS[key], 'postgres')
+        if (expected != (row['relkind'], row['source_owner'])
+                or row['restored_owner'] != row['source_owner']):
             raise ValueError('UNREVIEWED_NULL_ACL_NORMALIZATION')
