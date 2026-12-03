@@ -10,6 +10,8 @@
 #     SALIDA directorio de evidencias (TAP por suite y resumen.tsv).
 #   MANTENER=1 deja el contenedor vivo e imprime su nombre (para la prueba de
 #   concurrencia); hay que detenerlo después con `podman stop`.
+#   USUARIO_SUITES=supabase_admin ejecuta las suites como ese rol (el harness
+#   oficial test_supabase_security_local.py lo hace así); por defecto postgres.
 #   IMAGEN=<ref> cambia la imagen local (por defecto la fijada en
 #   scripts/test_supabase_security_local.py). Nunca descarga imágenes.
 #
@@ -63,12 +65,13 @@ for archivo in "$RAIZ"/supabase/migrations/*.sql; do
   total=$((total + 1))
 done
 echo "Migraciones aplicadas: $total"
+echo "Suites ejecutadas como: ${USUARIO_SUITES:-postgres}"
 
 printf 'suite\tplan\tok\tnot_ok\terror\testado\n' > "$SALIDA/resumen.tsv"
 for suite in "$RAIZ"/supabase/tests/*_test.sql; do
   nombre="$(basename "$suite" .sql)"
   log="$SALIDA/$nombre.tap"
-  psql_c postgres -At -v ON_ERROR_STOP=1 < "$suite" > "$log" 2>&1 || true
+  psql_c "${USUARIO_SUITES:-postgres}" -At -v ON_ERROR_STOP=1 < "$suite" > "$log" 2>&1 || true
   plan=$(grep -oE '^1\.\.[0-9]+' "$log" | head -1 | cut -c4- || true)
   ok=$(grep -cE '^ok [0-9]+' "$log" || true)
   nok=$(grep -cE '^not ok [0-9]+' "$log" || true)
