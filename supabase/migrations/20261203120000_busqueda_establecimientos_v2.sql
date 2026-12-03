@@ -428,6 +428,8 @@ returns table (
 language plpgsql stable security definer
 set search_path = ''
 set pg_trgm.word_similarity_threshold = '0.5'
+-- Cada búsqueda es distinta: se planifica siempre con sus valores (ver el RPC).
+set plan_cache_mode = 'force_custom_plan'
 as $$
 declare
   c cercly_busqueda.consulta := cercly_busqueda.analizar(p_busqueda);
@@ -443,10 +445,9 @@ begin
     punto := extensions.st_setsrid(extensions.st_makepoint(p_longitud, p_latitud), 4326)::extensions.geography;
   end if;
 
-  -- Sin texto: listado paginado en el servidor. El orden sale de un índice
-  -- (KNN geográfico o nombre) y visible_fila() solo se evalúa sobre las filas
-  -- que se van leyendo hasta completar la página. Sin total (costaría recorrer
-  -- todo con visible_fila); el cliente sabe que hay más si la página está llena.
+  -- Sin texto: listado paginado en el servidor, por distancia o por nombre. La
+  -- visibilidad UGC usa el mismo antijoin que la búsqueda con texto (ver más
+  -- abajo). Sin total; el cliente sabe que hay más si la página está llena.
   if c.texto = '' then
     if punto is not null then
       return query
@@ -464,7 +465,13 @@ begin
             select 1 from public.promociones p where p.establecimiento_id = e.id
               and p.activa and ahora between p.fecha_inicio and p.fecha_fin))
           and (p_radio_metros is null or extensions.st_dwithin(e.ubicacion, punto, p_radio_metros))
-          and cercly_ugc_privado.visible_fila('establecimiento', e.id, e.id, e.propietario_id)
+          and (v_admin or e.propietario_id = v_usuario or (
+            not exists (select 1 from cercly_ugc_privado.retirados r
+                        where r.tipo = 'establecimiento' and r.objetivo_id = e.id)
+            and not exists (select 1 from cercly_ugc_privado.retirados r
+                        where r.tipo = 'propietario' and r.responsable_id = e.propietario_id)
+            and not exists (select 1 from cercly_ugc_privado.bloqueos b
+                        where b.usuario_id = v_usuario and b.bloqueado_id = e.propietario_id)))
         order by e.ubicacion operator(extensions.<->) punto, e.id
         limit p_limite offset p_desplazamiento
       ) l;
@@ -483,7 +490,13 @@ begin
           and (not coalesce(p_solo_promociones, false) or exists (
             select 1 from public.promociones p where p.establecimiento_id = e.id
               and p.activa and ahora between p.fecha_inicio and p.fecha_fin))
-          and cercly_ugc_privado.visible_fila('establecimiento', e.id, e.id, e.propietario_id)
+          and (v_admin or e.propietario_id = v_usuario or (
+            not exists (select 1 from cercly_ugc_privado.retirados r
+                        where r.tipo = 'establecimiento' and r.objetivo_id = e.id)
+            and not exists (select 1 from cercly_ugc_privado.retirados r
+                        where r.tipo = 'propietario' and r.responsable_id = e.propietario_id)
+            and not exists (select 1 from cercly_ugc_privado.bloqueos b
+                        where b.usuario_id = v_usuario and b.bloqueado_id = e.propietario_id)))
         order by e.nombre, e.id
         limit p_limite offset p_desplazamiento
       ) l;
@@ -715,6 +728,10 @@ returns table (
 )
 language plpgsql stable security invoker
 set search_path = ''
+-- Tras 5 llamadas, PL/pgSQL puede reutilizar un plan genérico. Medido en local
+-- (20 000 fichas): «hamburguesas» pasó de 35 a 560 ms en la sexta llamada de la
+-- sesión. Planificar con los valores reales cuesta menos de 1 ms.
+set plan_cache_mode = 'force_custom_plan'
 as $$
 declare
   ahora timestamptz := now();
