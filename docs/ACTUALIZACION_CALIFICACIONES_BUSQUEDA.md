@@ -8,7 +8,7 @@ Registro persistente de progreso. Rama `feature/ratings-smart-search`, creada de
 | Bloque | Estado | Evidencia |
 |---|---|---|
 | 0. Auditoría | Completado | Este documento |
-| 1. Backend de calificaciones | Completado (local) | Migración `20261203090000`, 80 pgTAP, concurrencia paralela |
+| 1. Backend de calificaciones | Completado (local, PG16 y PG17) | Migración `20261203090000`, 80/80 pgTAP en supabase/postgres 17.11, concurrencia 40 y 60 sesiones |
 | 2. Frontend de calificaciones | Pendiente | Requiere Flutter SDK para analizar y probar |
 | 3. Productos y servicios | Pendiente | |
 | 4. Motor de búsqueda | Pendiente | |
@@ -138,11 +138,64 @@ Migración `20261203090000_calificaciones_establecimientos.sql`.
   borrados mezclados → resumen igual al recálculo; 0 errores.
 - Regresión: 31 suites existentes con salida idéntica antes y después.
 
-**No probado aún:** PostgreSQL 17 real, PostgREST/HTTP real, Staging.
+**No probado aún:** PostgREST/HTTP real, Staging.
+
+### Validación en el entorno habitual (03/12/2026, otra sesión con Podman)
+
+El parche llegó ya aplicado como `fc0c901` (mismo `patch-id` que
+`cercly-bloque1-calificaciones.patch`); no se volvió a aplicar. `develop` no avanzó
+desde `ec0649a`: sin conflictos.
+
+Entorno: imagen local `supabase/postgres` 17.11.0.002 fijada por digest
+(`sha256:04501663…`, la misma de `scripts/test_supabase_security_local.py`),
+contenedor nuevo con `--network none --rm --pull=never`, bootstrap
+`scripts/sql/security_platform_bootstrap.sql`, migraciones como `postgres`. Runner
+nuevo: `scripts/sql_local_pg/suites_supabase_pg17.sh` (TAP por suite y
+`resumen.tsv`). Solo datos sintéticos `@cercly.test`.
+
+| Corrida | Migraciones | Suites PASS/FAIL | Comprobaciones ok / not ok |
+|---|---|---|---|
+| Línea base `origin/develop` | 44 | 17 / 14 | 637 / 75 |
+| Rama con Bloque 1 | 45 | 18 / 14 | 717 / 75 |
+
+- `calificaciones_establecimientos_test`: **80/80**.
+- Las 31 suites existentes producen salida TAP idéntica línea a línea en ambas corridas.
+  Las 14 que fallan son las mismas fallas previas del diagnóstico (sesión UGC vigente,
+  normas UGC, fixture OSM). La línea base PG17 (637) difiere de la PG16 (622) por el
+  motor, no por el Bloque 1.
+- Concurrencia (`concurrencia_calificaciones_local.sh`, ahora con modo
+  `CERCLY_CONTENEDOR`): 40 sesiones → A) 1 fila, total 1; B) 40/40, suma = recálculo;
+  C) 27 = 40 − 13 borrados, resumen = recálculo; 0 errores. Repetida con 60 sesiones en
+  contenedor nuevo: 1/1, 60/60, 40 = recálculo, 0 errores.
+
+**Ensayo sobre la cadena equivalente a Producción.** Producción tiene 51 migraciones
+(ver más abajo): las 44 de `develop` más 7 del lote 1.0.3 que viven solo en la rama
+local `feat/monetizacion-planes-derechos` (`20261125213337`, `…213338`, `…215900`,
+`20261126001850`, `…005705`, `…024942`, `20261128145952`). Se montó ese árbol + el
+Bloque 1 (52) con el bootstrap de esa rama (añade `is_anonymous`, `banned_until` y
+`auth.sessions.not_after`, que exige `…024942`):
+- Calificaciones **80/80**.
+- Con y sin el Bloque 1, las suites de `develop` y las 7 suites de monetización dan
+  resultado idéntico. Las diferencias frente a `develop` (`fcm_promotions_rules`,
+  `geofencing_shared`) y las fallas de las suites de monetización vienen del lote 1.0.3
+  y de las migraciones excluidas de Producción, ya documentadas el 28/11.
+- El lote 1.0.3 no redefine `es_referencia_identidad_plataforma` ni crea FK aplicadas
+  hacia la identidad, así que la redefinición del Bloque 1 no pierde entradas.
+
+## Hallazgos del 03/12 que corrigen el Bloque 0
+
+- **Versión.** Existen compilaciones posteriores a 1.0.0 (27): `Cercly-1.0.1-28` (25/11) y
+  `Cercly-1.0.3-30` (28/11, AAB verificado con versionCode 30). Se usaron los
+  versionCode 28 a 30, así que la próxima entrega necesita **versionCode ≥ 31**. La
+  propuesta 1.1.0 sigue siendo mayor que 1.0.3; confirmar en Play Console.
+- **Producción.** El 28/11 se aplicaron 7 migraciones del lote 1.0.3: Producción tiene 51,
+  no 43 ni 44. Ese código no está en `develop` ni en `origin`: solo en la rama local
+  `feat/monetizacion-planes-derechos`. Esta rama parte de `develop` y no incluye ese
+  lote. Antes del Bloque 8 hay que decidir cómo se integran ambas líneas.
 
 ## Pendientes y riesgos abiertos
 
-- Confirmar en Console el último versionCode usado y la versión de esta entrega.
+- Confirmar en Console el último versionCode usado (≥ 30 según los AAB locales) y la versión de esta entrega.
 - Verificar con `supabase migration list` qué migraciones tiene cada entorno.
 - Instalar `pg_trgm`/`unaccent` en el esquema `extensions` de Staging y Producción
   requiere autorización (Bloque 4).
