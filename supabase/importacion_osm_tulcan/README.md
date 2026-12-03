@@ -122,6 +122,29 @@ group by fuente, estado, publicable;
 El resultado esperado es `osm | pendiente | false | 254`. La aprobación y
 publicación se realizarán en una fase posterior y controlada.
 
+## Después de cada carga masiva: `vacuum analyze`
+
+Las inserciones masivas quedan en la lista de pendientes de los índices GIN del
+buscador v2 (`fastupdate`), y las estadísticas del planificador quedan
+desactualizadas hasta que pase autovacuum. Mientras tanto, cada búsqueda recorre esa
+lista entera. En local, la búsqueda aproximada osciló entre 20 y 220 ms con 20 000
+fichas (ver `docs/BUSQUEDA_V2.md`).
+
+Tras promover o habilitar un lote, ejecutar **fuera de una transacción**
+(`vacuum` no admite `begin`):
+
+```sql
+vacuum (analyze) public.establecimientos;
+vacuum (analyze) public.promociones;
+```
+
+`vacuum` no bloquea lecturas ni escrituras normales. En un entorno remoto se ejecuta
+solo dentro de un despliegue autorizado y queda registrado en su checklist. Si no se
+puede ejecutar `vacuum`, la alternativa mínima es
+`select gin_clean_pending_list('public.establecimientos_busqueda_fts_idx'::regclass);`
+(y lo mismo para `establecimientos_busqueda_trgm_idx` y
+`promociones_busqueda_fts_idx`) seguido de `analyze`.
+
 ## Consulta PostGIS desde Flutter
 
 El servicio público usa `buscar_establecimientos_cercanos` para aplicar en
@@ -138,6 +161,7 @@ npx.cmd supabase db reset
 .\scripts\cargar_osm_staging_local.ps1
 .\scripts\promover_osm_establecimientos_local.ps1
 .\scripts\habilitar_osm_pruebas_local.ps1
+# vacuum (analyze) de establecimientos y promociones (ver arriba)
 npx.cmd supabase test db
 ```
 
