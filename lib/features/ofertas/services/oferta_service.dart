@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:http/http.dart' show ClientException;
 import 'package:supabase_flutter/supabase_flutter.dart';
 
+import '../../../config/alpha_supabase_client.dart';
 import '../../calificaciones/calificaciones_disponibilidad.dart';
 import '../models/oferta_model.dart';
 
@@ -154,6 +155,9 @@ class OfertaService implements OfertaRepository {
   /// Mensajes fijos del cliente: nunca se muestra el texto técnico.
   static OfertaException traducirError(Object error) {
     if (error is OfertaException) return error;
+    if (error is AlphaOperationBlocked) {
+      return const OfertaException(mensajeNoDisponible);
+    }
     if (error is AuthException) {
       return const OfertaException(mensajeSesion, codigo: '28000');
     }
