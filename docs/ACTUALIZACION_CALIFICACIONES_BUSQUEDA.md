@@ -9,8 +9,8 @@ Registro persistente de progreso. Rama `feature/ratings-smart-search`, creada de
 |---|---|---|
 | 0. Auditoría | Completado | Este documento |
 | 1. Backend de calificaciones | Completado (local, PG16 y PG17) | Migración `20261203090000`, 80/80 pgTAP en supabase/postgres 17.11, concurrencia 40 y 60 sesiones |
-| 2. Frontend de calificaciones | En curso | Flag `CERCLY_CALIFICACIONES` (apagado), resumen embebido, detalle con estrellas, degradación segura; 48 pruebas Flutter nuevas |
-| 3. Productos y servicios | Pendiente | |
+| 2. Frontend de calificaciones | Completado en local; falta PostgREST real y dispositivo | Flag `CERCLY_CALIFICACIONES` (apagado), resumen embebido, detalle con estrellas, degradación segura; 48 pruebas Flutter nuevas |
+| 3. Productos y servicios | Completado (local, PG17) | Migración `20261203150000`, 69/69 pgTAP + 9 casos en la suite del buscador (122/122), harness oficial en verde; panel detrás del flag `CERCLY_OFERTAS` (apagado), 38 pruebas Flutter nuevas |
 | 4. Motor de búsqueda | Completado (local, PG17) | Migración `20261203120000`, 113/113 pgTAP, harness oficial en verde, rendimiento realista y extremo en `docs/BUSQUEDA_V2.md` |
 | 5. Interfaz del buscador | Pendiente | |
 | 6. Paneles y moderación | Backend listo (RPC admin y propietario); UI pendiente | |
@@ -331,6 +331,54 @@ Diseño, ponderaciones, pruebas y mediciones: [`BUSQUEDA_V2.md`](BUSQUEDA_V2.md)
   - panel del propietario con distribución (Bloque 6);
   - cola de moderación en el panel administrativo (Bloque 6).
 
+## Bloque 3. Productos y servicios (03/12/2026, local)
+
+- **Sin estructura reutilizable.** `cercly_comercial_privado.play_productos` es el
+  catálogo de facturación de Google Play. Se crea `public.ofertas_establecimiento`
+  (producto, servicio o palabra clave). No es una tienda: sin precios, inventario,
+  pedidos ni facturación.
+- **Sin identidad.** La tabla no tiene ninguna FK hacia `auth.users` y desaparece en
+  cascada con el establecimiento. No se toca `es_referencia_identidad_plataforma`;
+  la guarda de la suite de calificaciones sigue pasando (81/81).
+- **Lectura (RLS):** el público ve solo lo publicado de fichas aprobadas, publicables
+  y visibles según `visible_fila('oferta', …)` (retiros y bloqueos). Quien gestiona
+  el negocio ve también lo oculto. `creado_en` no se expone.
+- **Escritura, solo por RPC** (`guardar_oferta_establecimiento`,
+  `eliminar_oferta_establecimiento`, `ofertas_establecimiento_gestion`):
+  - sesión vigente, `ugc_exigir_normas`, `puede_gestionar_establecimiento`;
+  - rechazo si la ficha o su responsable están retirados; un elemento retirado
+    solo puede eliminarse;
+  - el disparador `ugc_aceptacion` también protege la tabla.
+- **Límites:** nombre 2–60, descripción ≤ 160, palabra clave ≤ 40 caracteres y
+  ≤ 3 palabras sin listas; 80 productos y servicios, 20 palabras clave y 40 altas
+  por día y establecimiento. Antispam: sin enlaces, correos, teléfonos ni
+  caracteres repetidos.
+- **Duplicados:** restricción única sobre el nombre normalizado (minúsculas, sin
+  tildes ni signos), también entre tipos.
+- **Moderación:** nuevo tipo de denuncia `oferta` en `ugc_denunciar`,
+  `negocio`, `visible_objetivo` y `ugc_contexto_denuncia` (redefinidas desde
+  `20261120034446`, sin otros cambios).
+- **Buscador:** `cercly_busqueda.candidatos` se redefine con una sola novedad, la
+  señal de ofertas publicadas. Pesos en `docs/BUSQUEDA_V2.md`: producto o servicio
+  0,75–0,95 y palabra clave 0,70–0,90, siempre por encima de la categoría genérica
+  (0,45) y de la subcategoría por sinónimo (0,60). Las fichas sin elementos siguen
+  encontrándose igual; la migración no inserta datos.
+- **Hallazgo:** redefinir `candidatos` en otra sesión fallaba con «permission denied
+  to set parameter pg_trgm.word_similarity_threshold» porque la librería aún no
+  estaba cargada. La migración la carga primero con una llamada a `similarity`.
+- **Flutter:** `lib/features/ofertas/` (modelo, servicio, controlador, pantalla) y
+  tarjeta «Productos y servicios» en el resumen del panel del propietario, solo con
+  `--dart-define=CERCLY_OFERTAS=true`. Mensajes fijos por código; si el backend no
+  tiene la migración, la pantalla lo explica y no permite agregar.
+- **Pruebas:**
+  - PG17 (supabase_admin): 59 migraciones, 1155 ok / 75 not_ok, 26 PASS / 15 FAIL.
+    Frente a la corrida anterior solo cambian `busqueda` (113 → 122) y la nueva
+    `ofertas` (69); los 75 not_ok ya estaban en `develop`;
+  - harness oficial: salida 0, 48 ejecuciones de suite sin fallos;
+  - Flutter: 631 aprobadas, 28 omitidas, 0 fallos (antes 593); analyze limpio.
+- **Pendiente:** verificación contra PostgREST real (Staging, con autorización) y
+  prueba en dispositivo.
+
 ## Checklist del Bloque 8 (acumulado)
 
 Requisitos del paquete según la sección 9: contenido de las migraciones, orden,
@@ -361,6 +409,11 @@ y comprobaciones posteriores. Se aplica primero en Staging y solo con autorizaci
 - [ ] `CERCLY_CALIFICACIONES` solo se enciende en un build cuyo backend ya tenga
   `20261203090000` verificado con `supabase migration list`. Con el flag apagado,
   la app es compatible con el esquema actual.
-- [x] Manifiesto del harness actualizado con las migraciones de los Bloques 1 y 4
+- [ ] `20261203150000` va después de `20261203120000` (usa `cercly_busqueda` y
+  redefine `candidatos`). Tras aplicarla con datos: `vacuum (analyze)
+  public.ofertas_establecimiento;`.
+- [ ] `CERCLY_OFERTAS` solo se enciende en un build cuyo backend ya tenga
+  `20261203150000` verificado con `supabase migration list`.
+- [x] Manifiesto del harness actualizado con las migraciones de los Bloques 1, 3 y 4
   (`scripts/test_supabase_security_local.py`).
 

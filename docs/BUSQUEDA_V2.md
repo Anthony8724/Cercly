@@ -89,6 +89,9 @@ tipo de señal adicional (máximo +0,09).
 | Señal | Peso |
 |---|---|
 | Nombre igual a la consulta | 1,00 |
+| Producto o servicio publicado (Bloque 3) | 0,75 + 0,20 × cobertura |
+| Palabra clave publicada (Bloque 3) | 0,70 + 0,20 × cobertura |
+| Descripción de un producto o servicio | 0,30 + 0,30 × cobertura |
 | Palabras de la consulta en el nombre | 0,50 + 0,40 × cobertura |
 | Título de una promoción vigente | 0,40 + 0,35 × cobertura |
 | Descripción del negocio o de una promoción vigente | 0,30 + 0,30 × cobertura |
@@ -98,6 +101,13 @@ tipo de señal adicional (máximo +0,09).
 | Similitud ortográfica | 0,50 × similitud |
 | Categoría solo relacionada | 0,30 × grado |
 | Coincidencia a través de un término de expansión | 0,80 × la señal |
+
+Un producto o servicio publicado supera siempre a la categoría genérica (0,45) y a la
+subcategoría por sinónimo (0,60). Con todas las palabras presentes vale 0,95, más que
+una frase completa del diccionario (0,85). El tipo de coincidencia devuelto es
+`producto_servicio` o `palabra_clave`, con el nombre del elemento como texto. Los
+elementos retirados por moderación no cuentan (salvo para el propietario y la
+administración, como el resto del UGC). Desde `20261203150000`.
 
 - *Cobertura*: fracción de las palabras útiles de la consulta que aparecen.
 - *Grado*: 1 si la expresión coincide entera. En consultas de una palabra, 0,9 por un
