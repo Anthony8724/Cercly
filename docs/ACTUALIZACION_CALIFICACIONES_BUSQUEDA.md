@@ -590,9 +590,13 @@ y comprobaciones posteriores. Se aplica primero en Staging y solo con autorizaci
   `20261203150000`, con el plan de lista cerrada
   (`scripts/sql_local_pg/generar_plan_bloque8.py`). No usar `supabase db push` desde
   el repositorio: empujaría también las 5 migraciones que no están en Producción.
-- [ ] Si algún día se despliega `20261202230000` (versión anterior al lote), hacerlo
-  con una migración que fusione su lista con la de `20261203090000`. Si no, se pierden
-  las filas de calificaciones de `es_referencia_identidad_plataforma`.
+- [x] Orden de `20261202230000` frente a `20261203090000`: la lista de
+  `es_referencia_identidad_plataforma` es idéntica en ambas, verificado en ambos
+  órdenes (md5 igual, guarda de FK en verde).
+  - Cualquier redefinición futura debe mantener las dos copias iguales.
+- [ ] Prueba HTTP de esquemas expuestos antes y después
+  (`scripts/sql_local_pg/bloque8_esquemas_expuestos_http.sh`): debe dar `PGRST106`.
+  Cualquier otra respuesta: no desplegar. La consulta a `pg_roles` solo informa.
 - [ ] Moderar calificaciones exige sesión de administrador de menos de 5 minutos:
   avisar a quien administre.
 - [x] Manifiesto del harness actualizado con las migraciones de los Bloques 1, 3 y 4

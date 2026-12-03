@@ -20,7 +20,7 @@ Bloque 0). El repositorio tiene 59. Faltan **8**, y no todas son de este trabajo
 | 20261126022222 | `monetizacion_difusion_patrocinada` | **No.** Campañas patrocinadas, excluida el 28/11 |
 | 20261126122041 | `monetizacion_play_puerta_licencia` | **No.** Play Billing, excluida el 28/11 |
 | 20261128085703 | `billing_usb_qa_conciliacion_acotada` | **No.** Play Billing, excluida el 28/11 |
-| 20261202230000 | `registrar_fk_monetizacion_eliminacion` | **No.** Solo registra las FK de las 4 anteriores |
+| 20261202230000 | `registrar_fk_monetizacion_eliminacion` | **No.** Registra las FK de las 4 anteriores; desde el 03/12 su lista es idéntica a la de `20261203090000` |
 | **20261203090000** | `calificaciones_establecimientos` | **Sí** |
 | **20261203120000** | `busqueda_establecimientos_v2` | **Sí** |
 | **20261203150000** | `ofertas_establecimientos` | **Sí** |
@@ -41,13 +41,24 @@ Las únicas suites que cambian frente a la cadena completa son tres:
 Fallan porque sus objetos no existen. Es lo esperado, y esos objetos tampoco están en
 Producción.
 
-> **Riesgo a futuro (orden).** `20261202230000` tiene una versión anterior a las del
-> lote. Si algún día se aplica después de él, su
-> `create or replace function cercly_account_private.es_referencia_identidad_plataforma`
-> borraría las dos filas de calificaciones. Entonces la supresión de cuentas con
-> calificaciones pasaría a exigir revisión manual. Ese despliegue tendrá que ir con
-> una migración nueva que fusione ambas listas, o con la definición de
-> `20261203090000`. Queda anotado en el checklist.
+> **Orden: resuelto el 03/12.** `20261202230000` tiene una versión anterior a la
+> del lote y redefine la misma función,
+> `cercly_account_private.es_referencia_identidad_plataforma`. Con su lista
+> anterior, si se aplicaba más tarde, borraba las dos filas de calificaciones, y
+> la supresión de cuentas con calificaciones pasaba a exigir revisión manual. Como
+> no está aplicada en ningún entorno remoto, se editó para que su lista sea
+> **idéntica** a la de `20261203090000`. Su cabecera lo explica.
+>
+> Verificado en local con PG17:
+>
+> | Cadena | md5 de la definición | Permisos | Calificaciones (guarda de FK `ok 14`) | Supresión |
+> |---|---|---|---|---|
+> | 51 + 3 + `20261202230000` | `1859da52203cc7c40b2d9d63b295ac55` | `postgres=X/postgres` | 84/84 | 24/24, 20/20, 42/42, 15/15 |
+> | Cadena completa de 59 | `1859da52203cc7c40b2d9d63b295ac55` (idéntico) | `postgres=X/postgres` | 84/84 | 24/24, 42/42, 15/15 |
+> | Control: la versión **anterior** de `20261202230000` aplicada al final | — | — | 72/84, la guarda falla | — |
+> | Versión nueva otra vez | — | — | 84/84 | — |
+>
+> Cualquier redefinición futura de esa función debe mantener las dos copias iguales.
 
 ### Estado de Staging: desconocido, se comprueba antes de nada
 
@@ -58,11 +69,14 @@ informa al titular. Sin autorización no se ejecuta `migration repair`.
 
 ## 1. Contenido de las migraciones
 
-Huellas SHA-256 de los archivos que se despliegan (el plan las repite en cada sección):
+Huellas SHA-256 de los archivos que se despliegan, recalculadas el 03/12 tras editar
+la cabecera de `20261203090000` (el plan las repite en cada sección). Como referencia,
+`20261202230000`, que no se despliega, tiene la huella
+`1d399dafbb91cbbbdf390e40e4cac4045cdac53de1ef91c45f1a7dbbe28be553`.
 
 | Archivo | Líneas | sha256 |
 |---|---|---|
-| `20261203090000_calificaciones_establecimientos.sql` | 533 | `9b9cefe34a9d230b33a8650c2afcb99afbe734c3b3f47448bb404476658a5400` |
+| `20261203090000_calificaciones_establecimientos.sql` | 534 | `830d428ec242ab1c8d15b857f8d12c7d54d7f8f88455bc4c4c4471eb44106e78` |
 | `20261203120000_busqueda_establecimientos_v2.sql` | 821 | `ffe29b7d2c20bd758597163b0732b952f022c4ec1e2db8ccd42c3ef11eab1e1d` |
 | `20261203150000_ofertas_establecimientos.sql` | 693 | `749e06ca5557fb22ac2a4dce25fde8743e371dd6203bd92f0a6e342796b35bda` |
 
@@ -93,8 +107,8 @@ Huellas SHA-256 de los archivos que se despliegan (el plan las repite en cada se
       `ugc_revisar_denuncia`.
 - **Eliminación de cuentas.** Redefine
   `cercly_account_private.es_referencia_identidad_plataforma`. Es una copia exacta de
-  la de `20261202230000` más 2 filas: `calificaciones.usuario_id` en cascada y
-  `moderacion.actor_id` a null.
+  la de `20261202230000` (que ya incluye estas filas): las 2 filas nuevas son
+  `calificaciones.usuario_id` en cascada y `moderacion.actor_id` a null.
   - Esa definición incluye 4 filas de tablas que Producción no tiene: difusión y
     `play_usb_piloto`.
   - Es inocuo porque la función solo compara nombres en `pg_constraint`. Una fila sin
@@ -215,8 +229,14 @@ No se elimina ni se modifica ninguna columna, y no se borran datos.
   en el paso 8 de las comprobaciones.
 - **Esquemas expuestos.** `cercly_busqueda.candidatos` es `SECURITY DEFINER` y
   ejecutable por `anon`. Solo es seguro si `cercly_busqueda` **no** está entre los
-  esquemas expuestos por la API, que deben ser solo `public` y `graphql_public`. Se
-  verifica antes y después, en el paso 2.
+  esquemas expuestos por la API, que deben ser solo `public` y `graphql_public`.
+  - **Prueba decisiva, antes y después: HTTP con la clave anon pública.**
+    `scripts/sql_local_pg/bloque8_esquemas_expuestos_http.sh` envía
+    `POST /rest/v1/rpc/candidatos` con `Content-Profile: cercly_busqueda`.
+    - Debe responder `PGRST106` («The schema must be one of the following…»).
+    - Cualquier otra respuesta: **no desplegar**.
+  - La consulta a `pg_roles` del paso 2 de las comprobaciones SQL es solo
+    informativa.
 - **Extensiones `pg_trgm` y `unaccent`.**
   - Van en el esquema `extensions`. Instalarlas en Staging es parte de lo que se
     autoriza con este paquete.
@@ -232,7 +252,7 @@ No se elimina ni se modifica ninguna columna, y no se borran datos.
 | `cercly_busqueda` expuesto en la API | Comprobación 2: si aparece, no desplegar |
 | Clientes 1.0.3 | Sin cambios de contrato: el RPC antiguo y las columnas siguen. Los flags nuevos están apagados por defecto |
 | La app 1.0.3 administra denuncias de tipo `oferta` | No falla, pero muestra la etiqueta cruda. Administrar denuncias solo desde la versión nueva |
-| Orden futuro de `20261202230000` | Ver el apartado 0. Anotado en el checklist |
+| Orden futuro de `20261202230000` | Resuelto: listas idénticas, verificado en ambos órdenes (apartado 0) |
 | Rendimiento extremo | «cortarme el pelo» supera los 300 ms con 50 000 fichas sintéticas (local). Con el volumen realista, de 4 a 57 ms. Ver `BUSQUEDA_V2.md` |
 | Estadísticas del planificador tras crear índices | `vacuum (analyze)` después, fuera de la transacción (apartado 9) |
 
@@ -275,6 +295,32 @@ Lo que la sección 10 pide y **no se probó** está en
 
 ## 7. Procedimiento de respaldo (antes de aplicar)
 
+**Fase 1, automatizada:** `scripts/sql_local_pg/bloque8_fase1_staging.py` hace los
+pasos 1, 2 y 4 y compara el historial con las 51 versiones esperadas.
+- Lee `URL_STAGING` del entorno. No la imprime ni la escribe, y no la pasa en la línea
+  de órdenes: la descompone en variables `PG*`.
+- Abre todas las sesiones con `default_transaction_read_only=on`.
+- Deja el resultado en `~/RespaldosPrivados/Cercly/STAGING/<UTC>-bloque8-fase1/`
+  (permisos 0700), con `manifest.json` y las huellas SHA-256.
+
+Probado en local contra una base de 51 accesible por TCP:
+
+| Prueba | Resultado |
+|---|---|
+| Historial | Coincide con las 51 |
+| `pg_dump` y roles | PASS |
+| Índice del volcado | 3045 entradas, 63 `TABLE DATA`, sin faltantes |
+| Fugas de contraseña o host en los archivos | 0 |
+| Escritura en la sesión | Rechazada («read-only transaction») |
+| Una versión de más en el historial | Aparece en `sobran` |
+
+El paso 3 (prueba HTTP) se ejecuta aparte, porque necesita la URL y la clave anon de
+la API, no la de la base.
+
+**Nota sobre la restauración:** `pg_dump` local es 18.6. El volcado en formato custom
+se restaura con `pg_restore` 18 contra el servidor 17.
+
+
 1. **Respaldo completo de Staging,** con el mismo método de solo lectura que el
    respaldo de Producción 1.0.3 (`respaldo_produccion.py` del expediente).
    - Volcado de esquema y datos con credenciales efímeras fuera del repositorio.
@@ -294,8 +340,22 @@ Lo que la sección 10 pide y **no se probó** está en
    - si las extensiones existían;
    - la restricción de denuncias;
    - el volumen de filas.
-3. **`supabase migration list`** contra Staging. Guardar la salida.
-4. **Definiciones previas de los 5 objetos que se redefinen.** Están incluidas en el
+3. **Prueba HTTP de esquemas expuestos:**
+
+   ```bash
+   SUPABASE_URL_STAGING=… SUPABASE_ANON_KEY_STAGING=… \
+     scripts/sql_local_pg/bloque8_esquemas_expuestos_http.sh
+   ```
+
+   - Salida 0 y `PGRST106`: correcto.
+   - Salida 1: no desplegar.
+   - La clave va a curl por la entrada estándar y no se imprime.
+   - Probado en local contra un servidor falso:
+     - 406/PGRST106 → 0;
+     - 200 → 1;
+     - sin respuesta → 1.
+4. **`supabase migration list`** contra Staging. Guardar la salida.
+5. **Definiciones previas de los 5 objetos que se redefinen.** Están incluidas en el
    script de reversión, tomadas de una base local con exactamente las 51 de
    Producción. Si la comprobación previa no muestra exactamente 51, esas
    definiciones no sirven y **no se despliega**.
@@ -340,7 +400,9 @@ Probado en local, todo sobre la misma base:
 
 1. `supabase migration list`: 54. Las 3 nuevas aparecen en local y en remoto, y las 5
    de la tabla del apartado 0 siguen solo en local.
-2. Comprobaciones de solo lectura:
+2. Prueba HTTP de esquemas expuestos (`bloque8_esquemas_expuestos_http.sh`): debe
+   seguir dando `PGRST106`.
+3. Comprobaciones de solo lectura:
 
    ```bash
    psql "$URL_STAGING" -X -v fase=despues \
@@ -352,7 +414,7 @@ Probado en local, todo sobre la misma base:
    | Paso | Esperado |
    |---|---|
    | 1. Historial | 54 / `20261203150000` / 3 / 0 |
-   | 2. Esquemas expuestos | Solo `public` y `graphql_public` |
+   | 2. Esquemas expuestos (informativo) | Sin esquemas añadidos; la decisión la da la prueba HTTP |
    | 3. Extensiones | `pg_trgm` y `unaccent` en `extensions` |
    | 4. Objetos nuevos | Todos presentes |
    | 5. Restricción de denuncias | Con `oferta` |
@@ -361,7 +423,7 @@ Probado en local, todo sobre la misma base:
    | 9. Supresión de cuentas | 0 FK privadas sin reconocer, y `revision_global = false` |
    | 10. Humo como `anon` | El buscador y las sugerencias responden |
 
-3. Fuera de la transacción del plan:
+4. Fuera de la transacción del plan:
 
    ```sql
    vacuum (analyze) public.establecimientos;
@@ -369,10 +431,10 @@ Probado en local, todo sobre la misma base:
    vacuum (analyze) public.ofertas_establecimiento;
    ```
 
-4. Medir en Staging con `EXPLAIN ANALYZE` (como `anon`) las consultas de
+5. Medir en Staging con `EXPLAIN ANALYZE` (como `anon`) las consultas de
    `rendimiento_busqueda_local.sql` y documentar volumen y condiciones. No
    extrapolar.
-5. Prueba funcional con un build de Staging (nunca el del track de Google Play) con
+6. Prueba funcional con un build de Staging (nunca el del track de Google Play) con
    los 3 flags encendidos y cuentas sintéticas `@cercly.test`:
    - calificar, editar y eliminar;
    - estadísticas del propietario;
@@ -380,12 +442,13 @@ Probado en local, todo sobre la misma base:
    - productos;
    - buscador con y sin ubicación;
    - denuncia de oferta.
-6. Comprobar que la app 1.0.3 sigue funcionando contra Staging: búsqueda antigua,
+7. Comprobar que la app 1.0.3 sigue funcionando contra Staging: búsqueda antigua,
    fichas y denuncias.
 
 ## Autorizaciones que se piden
 
-1. Ejecutar en Staging los pasos 1 a 4 del apartado 7 (solo lectura y respaldo).
+1. **Fase 1, autorizada el 03/12:** ejecutar en Staging los pasos 1 a 4 del apartado 7
+   (respaldo, comprobaciones «antes», prueba HTTP y `supabase migration list`).
 2. Si el historial es exactamente el de las 51: aplicar el plan de lista cerrada,
    que incluye instalar `pg_trgm` y `unaccent` en `extensions`.
 3. Las comprobaciones posteriores del apartado 9, incluidos los `vacuum (analyze)`.
