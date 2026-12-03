@@ -15,8 +15,8 @@ Registro persistente de progreso. Rama `feature/ratings-smart-search`, creada de
 | 5. Interfaz del buscador | Pendiente | |
 | 6. Paneles y moderación | Backend listo (RPC admin y propietario); UI pendiente | |
 | 7. Calidad y seguridad | Parcial | SQL local; sin Flutter ni dispositivo |
-| 8. Despliegue | Pendiente | Nada aplicado en Staging ni Producción |
-| 9. Versión | Pendiente | |
+| 8. Despliegue | Pendiente | Nada aplicado en Staging ni Producción. Partir de las 51 migraciones de Producción |
+| 9. Versión | Pendiente | 1.1.0, versionCode ≥ 31 (confirmar en Console) |
 
 ## Bloque 0. Diagnóstico del estado real (03/12/2026)
 
@@ -25,18 +25,22 @@ Registro persistente de progreso. Rama `feature/ratings-smart-search`, creada de
 trabajo propio. Ramas vivas relevantes: `release/play-store-0.1.9-26`,
 `candidate/production-geofencing-private`. Tag `v0.1.8`.
 
-**Versión.** `pubspec.yaml` dice `0.1.9+26`, pero la última candidata firmada es
-**1.0.0 (versionCode 27)**, compilada con `--build-name=1.0.0 --build-number=27`
-(`docs/google-play/RELEASE_1.0.0_27.md`). Esa doc marca el 27 como provisional hasta
-cotejar Play Console. La próxima versión debe usar versionCode ≥ 28 y verificarse en
-Console. La versión sugerida 1.0.4 no encaja con la serie (no existen 1.0.1–1.0.3):
-decisión del titular, propuesta **1.1.0+28**.
+**Versión.** `pubspec.yaml` dice `0.1.9+26`, pero las compilaciones se hacen con
+`--build-name/--build-number`. *Corregido el 03/12:* después de 1.0.0 (27) se generaron
+1.0.1 (28), un borrador 29 y **1.0.3 (30)** (`docs/MONETIZACION_BLOQUE_9_10_BILLING_FUNCIONAL.md`
+en `feat/monetizacion-planes-derechos`; AAB verificado en `~/Descargas`). **El último versionCode
+usado es 30.** La próxima versión será **1.1.0 con versionCode ≥ 31**, pendiente de confirmar en
+Play Console.
 
-**Supabase.** 44 migraciones en `develop`. Producción (`aimubazregckmjchnszf`, PG 17.6)
-registró 43 el 20/11. `20261125180000_admin_usuarios_activos_detalle.sql` es posterior
-y probablemente no está en Producción; Staging tuvo SQL aplicado desde el Dashboard sin
-historial (`docs/demo-019-...`). Antes de desplegar: `supabase migration list` en cada
-entorno.
+**Supabase.** *Corregido el 03/12:* **Producción tiene 51 migraciones**: las 44 de `develop`
+(incluida `20261125180000`) más 7 del lote 1.0.3 aplicadas el 28/11 (`20261125213337`,
+`…213338`, `…215900`, `20261126001850`, `…005705`, `…024942`, `20261128145952`). Se
+verificó contra el plan aplicado: precondición = las 44 de `develop`, estado final = 51 y el
+100 % del texto de las 7 presente en el plan. Las otras 4 migraciones de
+`feat/monetizacion-planes-derechos` (`…214746`, `…022222`, `…122041`, `…085703`) **no** están
+en Producción. Staging tuvo SQL aplicado desde el Dashboard sin historial
+(`docs/demo-019-...`). Antes de desplegar: `supabase migration list` en cada entorno.
+**El plan de despliegue del Bloque 8 parte de esa cadena de 51 migraciones.**
 
 **Buscador actual.**
 - Con ubicación: RPC `buscar_establecimientos_cercanos` (SECURITY INVOKER, así hereda
@@ -192,6 +196,12 @@ Bloque 1 (52) con el bootstrap de esa rama (añade `is_anonymous`, `banned_until
   no 43 ni 44. Ese código no está en `develop` ni en `origin`: solo en la rama local
   `feat/monetizacion-planes-derechos`. Esta rama parte de `develop` y no incluye ese
   lote. Antes del Bloque 8 hay que decidir cómo se integran ambas líneas.
+- **Decisión del titular (03/12), opción (b):** la rama de monetización se subió a origin
+  (`c139647`) y se integra en `develop` con el PR #46. El informe de verificación está
+  comentado en el PR. Bloqueo: las 4 migraciones no aplicadas rompen la eliminación de
+  cuentas en el esquema del repositorio (FK sin registrar). Después de la fusión:
+  rebase de esta rama sobre el nuevo `develop`, regresión completa (51 + nuevas) y solo
+  entonces Bloque 2. El Bloque 4 (SQL) avanza mientras tanto.
 
 ## Pendientes y riesgos abiertos
 
