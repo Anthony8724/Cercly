@@ -30,12 +30,14 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
+import shutil
 import os
 import subprocess
 import sys
 import time
 from pathlib import Path
-from urllib.parse import parse_qs, unquote, urlsplit
+from urllib.parse import unquote
 
 RAIZ = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -50,29 +52,98 @@ TOC_OBLIGATORIO = (
 )
 
 
+PRODUCCION_REF = "aimubazregckmjchnszf"
+
+
+class ErrorSeguro(Exception):
+    """Error cuyo mensaje nunca contiene valores de la conexión."""
+
+
+def _partes_url(url: str) -> dict[str, str]:
+    """Análisis manual de postgresql://usuario:clave@host:puerto/base?consulta.
+
+    urllib rechaza contraseñas con corchetes y su traza mostraría el host; aquí
+    cualquier fallo se convierte en ErrorSeguro sin valores.
+    """
+    try:
+        esquema, separador, resto = url.partition("://")
+        if not separador or esquema not in ("postgres", "postgresql"):
+            raise ErrorSeguro("URL_STAGING no es una URI postgresql://")
+        autoridad, _, ruta = resto.partition("/")
+        base, _, consulta = ruta.partition("?")
+        userinfo, arroba, hostport = autoridad.rpartition("@")
+        if not arroba:
+            raise ErrorSeguro("URL_STAGING no tiene usuario")
+        usuario, _, clave = userinfo.partition(":")
+        host, dos_puntos, puerto = hostport.rpartition(":")
+        if not dos_puntos:
+            host, puerto = hostport, "5432"
+        if not host or not puerto.isdigit():
+            raise ErrorSeguro("URL_STAGING sin host o puerto válidos")
+        parametros = dict(par.partition("=")[::2] for par in consulta.split("&") if par)
+        return {"usuario": unquote(usuario), "clave": unquote(clave), "host": host, "puerto": puerto,
+                "base": unquote(base) or "postgres", "sslmode": parametros.get("sslmode", "require")}
+    except ErrorSeguro:
+        raise
+    except Exception:  # noqa: BLE001 - nunca propagar trazas con valores
+        raise ErrorSeguro("URL_STAGING no se pudo analizar") from None
+
+
+def ref_de_base(partes: dict[str, str]) -> str | None:
+    m = re.fullmatch(r"db\.([a-z0-9]{20})\.supabase\.co", partes["host"])
+    if m:
+        return m.group(1)
+    m = re.fullmatch(r"postgres\.([a-z0-9]{20})", partes["usuario"])
+    return m.group(1) if m else None
+
+
+def ref_de_api(url: str) -> str | None:
+    m = re.fullmatch(r"https://([a-z0-9]{20})\.supabase\.co/?", url)
+    return m.group(1) if m else None
+
+
+def guardas_de_entorno() -> list[str]:
+    """Guardas previas a cualquier conexión. Devuelve líneas sin valores."""
+    url = os.environ.get("URL_STAGING", "")
+    api = os.environ.get("SUPABASE_URL_STAGING", "")
+    if not url or not api:
+        raise ErrorSeguro("Faltan URL_STAGING o SUPABASE_URL_STAGING")
+    if PRODUCCION_REF in url or PRODUCCION_REF in api:
+        raise ErrorSeguro("ABORTADO: una variable apunta a Producción")
+    partes = _partes_url(url)
+    rb, ra = ref_de_base(partes), ref_de_api(api)
+    if not rb or not ra:
+        raise ErrorSeguro("No se reconoce el ref de alguna de las dos variables")
+    if rb != ra:
+        raise ErrorSeguro("ABORTADO: los ref de URL_STAGING y SUPABASE_URL_STAGING no coinciden")
+    return ["Producción: ninguna variable la contiene", "Ref de base y de API: coinciden"]
+
+
 def entorno_conexion() -> tuple[dict[str, str], list[str]]:
     url = os.environ.get("URL_STAGING", "")
-    if not url:
-        sys.exit("Falta la variable de entorno URL_STAGING.")
-    partes = urlsplit(url)
-    if partes.scheme not in ("postgres", "postgresql") or not partes.hostname:
-        sys.exit("URL_STAGING no es una URI postgresql:// válida (no se muestra).")
-    entorno = {k: v for k, v in os.environ.items() if not k.startswith("PG") and k != "URL_STAGING"}
+    partes = _partes_url(url)
+    entorno = {k: v for k, v in os.environ.items()
+               if not k.startswith("PG") and k not in ("URL_STAGING", "CERCLY_RESPALDO_FRASE",
+                                                       "SUPABASE_ANON_KEY_STAGING")}
     entorno.update(
-        PGHOST=partes.hostname,
-        PGPORT=str(partes.port or 5432),
-        PGUSER=unquote(partes.username or "postgres"),
-        PGDATABASE=unquote(partes.path.lstrip("/") or "postgres"),
-        PGSSLMODE=parse_qs(partes.query).get("sslmode", ["require"])[0],
+        PGHOST=partes["host"],
+        PGPORT=partes["puerto"],
+        PGUSER=partes["usuario"] or "postgres",
+        PGDATABASE=partes["base"],
+        PGSSLMODE=partes["sslmode"],
         PGAPPNAME="cercly-bloque8-fase1-solo-lectura",
         PGOPTIONS="-c default_transaction_read_only=on",
         PGCONNECT_TIMEOUT="20",
     )
-    if partes.password:
-        entorno["PGPASSWORD"] = unquote(partes.password)
-    # Textos que nunca deben aparecer en lo que se guarda o se muestra.
-    sensibles = [s for s in (url, partes.hostname, partes.password and unquote(partes.password),
-                             partes.username and unquote(partes.username)) if s]
+    if partes["clave"]:
+        entorno["PGPASSWORD"] = partes["clave"]
+    sensibles = [s for s in (url, partes["host"], partes["clave"], partes["usuario"],
+                             os.environ.get("SUPABASE_URL_STAGING", ""),
+                             os.environ.get("SUPABASE_ANON_KEY_STAGING", ""),
+                             os.environ.get("CERCLY_RESPALDO_FRASE", "")) if s]
+    ref = ref_de_base(partes)
+    if ref:
+        sensibles.append(ref)
     return entorno, sorted(set(sensibles), key=len, reverse=True)
 
 
@@ -97,7 +168,15 @@ def esperadas() -> list[str]:
 
 def main() -> None:
     os.umask(0o077)
-    entorno, sensibles = entorno_conexion()
+    try:
+        for linea in guardas_de_entorno():
+            print(linea, flush=True)
+        entorno, sensibles = entorno_conexion()
+    except ErrorSeguro as e:
+        sys.exit(str(e))
+    frase = os.environ.get("CERCLY_RESPALDO_FRASE", "")
+    if not frase:
+        sys.exit("Falta CERCLY_RESPALDO_FRASE.")
     # CERCLY_RESPALDO_BASE solo para la prueba local del propio script.
     base = Path(os.environ.get("CERCLY_RESPALDO_BASE") or Path.home() / "RespaldosPrivados" / "Cercly" / "STAGING")
     base.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -106,27 +185,50 @@ def main() -> None:
     carpeta.mkdir(mode=0o700)
     informe: dict[str, object] = {"carpeta": str(carpeta), "escrituras_en_staging": "ninguna (solo lectura)"}
 
-    def ejecutar(nombre: str, args: list[str], *, salida: Path | None = None, entrada: Path | None = None,
-                 limite: int = 1800) -> bool:
-        err = carpeta / f"{nombre}.stderr"
-        with (salida.open("xb") if salida else open(os.devnull, "wb")) as out, \
-             (entrada.open("rb") if entrada else open(os.devnull, "rb")) as inp:
-            r = subprocess.run(args, env=entorno, stdin=inp, stdout=out, stderr=subprocess.PIPE, timeout=limite)
-        err.write_text(tapar(r.stderr.decode("utf-8", "replace"), sensibles))
-        if salida and salida.exists():
-            # pg_dump no escribe la conexión, pero se revisa por si acaso.
-            if salida.suffix in (".txt", ".sql") and any(s in salida.read_text("utf-8", "replace") for s in sensibles):
-                salida.write_text(tapar(salida.read_text("utf-8", "replace"), sensibles))
+    def ejecutar(nombre: str, args: list[str], *, salida: Path | None = None, entrada: bytes | None = None,
+                 limite: int = 1800, env: dict[str, str] | None = None) -> bool:
+        with (salida.open("xb") if salida else open(os.devnull, "wb")) as out:
+            r = subprocess.run(args, env=env or entorno, input=entrada if entrada is not None else b"",
+                               stdout=out, stderr=subprocess.PIPE, timeout=limite)
+        (carpeta / f"{nombre}.stderr").write_text(tapar(r.stderr.decode("utf-8", "replace"), sensibles))
+        if salida and salida.suffix in (".txt", ".sql", ".json") and salida.exists():
+            texto = salida.read_text("utf-8", "replace")
+            if any(x in texto for x in sensibles):
+                salida.write_text(tapar(texto, sensibles))
         return r.returncode == 0
+
+    def terminar(motivo: str) -> None:
+        informe["detenido"] = motivo
+        (carpeta / "manifest.json").write_text(json.dumps(informe, indent=2, ensure_ascii=False) + "\n")
+        print(json.dumps(informe, indent=2, ensure_ascii=False))
+        sys.exit(1)
+
+    # 0. Versión mayor de pg_dump frente al servidor ------------------------------
+    version_local = subprocess.run(["pg_dump", "--version"], capture_output=True, text=True).stdout
+    mayor_local = int(re.search(r"(\d+)\.\d+", version_local).group(1))
+    servidor = carpeta / "servidor.txt"
+    if not ejecutar("servidor", ["psql", "-X", "-w", "-qAt", "-v", "ON_ERROR_STOP=1", "-c",
+                                 "begin read only; select current_setting('server_version_num'), "
+                                 "current_setting('transaction_read_only'); rollback;"], salida=servidor, limite=60):
+        informe["conexion"] = "ERROR: " + (carpeta / "servidor.stderr").read_text().strip()[:300]
+        terminar("no se pudo conectar en solo lectura")
+    num, solo_lectura = servidor.read_text().strip().split("|")
+    mayor_servidor = int(num) // 10000
+    informe["version"] = {"pg_dump_local": version_local.strip(), "servidor_num": num,
+                          "mayor_local": mayor_local, "mayor_servidor": mayor_servidor,
+                          "sesion_solo_lectura": solo_lectura}
+    if solo_lectura != "on":
+        terminar("la sesión no quedó en solo lectura")
+    prueba_local = bool(os.environ.get("CERCLY_RESPALDO_BASE")) and os.environ.get("CERCLY_PRUEBA_IGNORAR_VERSION") == "1"
+    if mayor_local != mayor_servidor and not prueba_local:
+        terminar("la versión mayor de pg_dump no coincide con la del servidor")
 
     # 1. Historial --------------------------------------------------------------
     historial = carpeta / "historial.txt"
-    ok = ejecutar("historial", ["psql", "-X", "-w", "-qAt", "-v", "ON_ERROR_STOP=1", "-c",
-                                "begin read only; select version from supabase_migrations.schema_migrations "
-                                "order by version; rollback;"], salida=historial)
-    if not ok:
+    if not ejecutar("historial", ["psql", "-X", "-w", "-qAt", "-v", "ON_ERROR_STOP=1", "-c",
+                                  "begin read only; select version from supabase_migrations.schema_migrations "
+                                  "order by version; rollback;"], salida=historial):
         informe["historial"] = "ERROR (ver historial.stderr)"
-        versiones: list[str] = []
     else:
         versiones = [l.strip() for l in historial.read_text().splitlines() if l.strip()]
         esperado = esperadas()
@@ -140,10 +242,11 @@ def main() -> None:
 
     # 2. Respaldo ---------------------------------------------------------------
     volcado = carpeta / "staging-database.dump"
-    informe["pg_dump"] = "PASS" if ejecutar("pg_dump", ["pg_dump", "-w", "--format=custom"], salida=volcado) else "ERROR"
     roles = carpeta / "staging-roles-no-passwords.sql"
+    informe["pg_dump"] = "PASS" if ejecutar("pg_dump", ["pg_dump", "-w", "--format=custom"], salida=volcado) else "ERROR"
     informe["pg_dumpall_roles"] = "PASS" if ejecutar(
         "pg_dumpall_roles", ["pg_dumpall", "-w", "--roles-only", "--no-role-passwords"], salida=roles) else "ERROR"
+    listado = ""
     if informe["pg_dump"] == "PASS":
         toc = carpeta / "staging-database.toc.txt"
         ejecutar("toc", ["pg_restore", "--list", str(volcado)], salida=toc)
@@ -160,7 +263,53 @@ def main() -> None:
         "comprobaciones_antes", ["psql", "-X", "-w", "-v", "fase=antes", "-f", str(COMPROBACIONES)],
         salida=antes, limite=300) else "ERROR"
 
-    # 4. Huellas ----------------------------------------------------------------
+    # 4. Prueba HTTP de esquemas expuestos ---------------------------------------
+    http = carpeta / "esquemas-http.txt"
+    env_http = {k: v for k, v in os.environ.items() if k not in ("URL_STAGING", "CERCLY_RESPALDO_FRASE")
+                and not k.startswith("PG")}
+    ok_http = ejecutar("esquemas_http", [str(Path(__file__).with_name("bloque8_esquemas_expuestos_http.sh"))],
+                       salida=http, limite=60, env=env_http)
+    informe["esquemas_http"] = {"veredicto": "PGRST106: no expuesto" if ok_http else "NO DESPLEGAR",
+                                "salida": http.read_text("utf-8", "replace").strip().splitlines()}
+
+    # 5. Cifrado, verificación y borrado seguro ----------------------------------
+    sin_cifrar = [f for f in (volcado, roles) if f.exists() and f.stat().st_size > 0]
+    informe["sha256_sin_cifrar"] = {f.name: sha256(f) for f in sin_cifrar}
+    cifrados: dict[str, str] = {}
+    (carpeta / ".gnupg").mkdir(mode=0o700, exist_ok=True)
+    env_gpg = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": str(Path.home()),
+               "GNUPGHOME": str(carpeta / ".gnupg"), "LANG": "C.UTF-8"}
+    verificados = True
+    for f in sin_cifrar:
+        destino = f.with_name(f.name + ".gpg")
+        if not ejecutar(f"gpg_{f.stem}", ["gpg", "--batch", "--no-tty", "--pinentry-mode", "loopback",
+                                          "--no-symkey-cache", "--passphrase-fd", "0", "--symmetric",
+                                          "--cipher-algo", "AES256", "--output", str(destino), str(f)],
+                        entrada=frase.encode() + b"\n", env=env_gpg):
+            verificados = False
+            continue
+        prueba = f.with_name(f.name + ".verificacion")
+        ok = ejecutar(f"gpg_verificar_{f.stem}", ["gpg", "--batch", "--no-tty", "--pinentry-mode", "loopback",
+                                                  "--no-symkey-cache", "--passphrase-fd", "0", "--decrypt",
+                                                  "--output", str(prueba), str(destino)],
+                      entrada=frase.encode() + b"\n", env=env_gpg)
+        ok = ok and sha256(prueba) == informe["sha256_sin_cifrar"][f.name]
+        if ok and f is volcado:
+            ok = ejecutar("toc_descifrado", ["pg_restore", "--list", str(prueba)]) and bool(listado)
+        verificados = verificados and ok
+        cifrados[destino.name] = sha256(destino)
+        subprocess.run(["shred", "-u", "-z", str(prueba)], check=False)
+    informe["sha256_cifrados"] = cifrados
+    informe["descifrado_y_toc_verificados"] = verificados
+    if verificados and len(cifrados) == len(sin_cifrar):
+        for f in sin_cifrar:
+            subprocess.run(["shred", "-u", "-z", str(f)], check=True)
+        informe["volcados_sin_cifrar"] = "borrados con shred tras verificar"
+    else:
+        informe["volcados_sin_cifrar"] = "CONSERVADOS: la verificación falló"
+    shutil.rmtree(carpeta / ".gnupg", ignore_errors=True)
+
+    # 6. Huellas ----------------------------------------------------------------
     archivos = sorted(p for p in carpeta.iterdir() if p.is_file() and p.name != "manifest.json")
     informe["sha256"] = {p.name: sha256(p) for p in archivos}
     informe["bytes"] = {p.name: p.stat().st_size for p in archivos}
