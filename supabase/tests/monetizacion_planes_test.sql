@@ -243,7 +243,13 @@ select public.configurar_mis_alertas_geofencing(true,true);
 -- El canal geofencing está cerrado por defecto desde 20261126024942; esta
 -- aserción prueba la independencia respecto del plan, no el interruptor.
 reset role;
-update cercly_notification_private.proximidad_controles set geofencing=true;
+-- El harness oficial ejecuta esta suite antes de 20261126024942; la tabla
+-- solo existe después. Sin ella, los canales no tienen interruptor.
+do $$ begin
+  if to_regclass('cercly_notification_private.proximidad_controles') is not null then
+    update cercly_notification_private.proximidad_controles set geofencing=true;
+  end if;
+end $$;
 set local role authenticated;
 select is((select count(*)::int from public.reservar_promocion_geofencing(
   'a3000000-0000-4000-8000-000000000001','a4000000-0000-4000-8000-000000000010',0.1,0,10,
