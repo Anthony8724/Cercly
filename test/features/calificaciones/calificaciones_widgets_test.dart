@@ -184,6 +184,31 @@ void main() {
     });
   });
 
+  testWidgets('título y resumen no compiten por ancho en pantalla pequeña', (
+    tester,
+  ) async {
+    final c = _controlador(_RepositorioFalso());
+    addTearDown(c.dispose);
+    await tester.pumpWidget(
+      _app(
+        Align(
+          alignment: Alignment.topLeft,
+          child: SizedBox(
+            width: 290,
+            child: CalificarEstablecimientoCard(
+              controller: c,
+              alIniciarSesion: () {},
+            ),
+          ),
+        ),
+      ),
+    );
+    expect(tester.takeException(), isNull);
+    final titulo = tester.getRect(find.text('Calificaciones'));
+    final resumen = tester.getRect(find.byKey(const Key('resumen-calificacion')));
+    expect(titulo.bottom, lessThan(resumen.top));
+  });
+
   group('resumen', () {
     testWidgets('«Sin calificaciones» sin fila; nunca cero estrellas', (
       tester,
