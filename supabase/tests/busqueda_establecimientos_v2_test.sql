@@ -5,6 +5,12 @@ begin;
 set local search_path = public, extensions;
 select no_plan();
 
+-- Aísla la suite de otras fichas públicas (p. ej. el fixture OSM de Tulcán que
+-- carga el harness): se ocultan dentro de esta transacción, que se revierte.
+set local session_replication_role = replica;
+update public.establecimientos set publicable = false where publicable;
+set local session_replication_role = origin;
+
 -- Semilla sintética -------------------------------------------------------
 insert into auth.users(id, email, raw_user_meta_data) values
  ('bb100000-0000-0000-0000-000000000001', 'bus-owner@cercly.test', '{}'),
@@ -101,6 +107,10 @@ select is((select count(*)::int from pg_proc p join pg_namespace n on n.oid = p.
   where (n.nspname = 'cercly_busqueda' or p.proname = 'sugerencias_busqueda') and p.prosecdef
     and not exists (select 1 from unnest(p.proconfig) c where c = 'search_path=""')), 0,
   'toda función SECURITY DEFINER del buscador fija search_path vacío');
+select ok((select bool_and(p.proconfig @> array['plan_cache_mode=force_custom_plan']) from pg_proc p
+  where p.oid in ('cercly_busqueda.candidatos(text,double precision,double precision,integer,uuid,uuid[],boolean,integer,integer)'::regprocedure,
+                  'public.buscar_establecimientos_v2(text,double precision,double precision,integer,uuid,uuid[],boolean,integer,integer)'::regprocedure)),
+  'el buscador nunca reutiliza un plan genérico');
 select ok(not has_table_privilege('anon', 'cercly_busqueda.sinonimos', 'select'), 'anon no lee el diccionario directamente');
 select ok(not has_table_privilege('authenticated', 'cercly_busqueda.sinonimos', 'insert'), 'clientes no escriben el diccionario');
 select ok(not has_function_privilege('anon', 'cercly_busqueda.analizar(text)', 'execute'), 'analizador interno no invocable por anon');
