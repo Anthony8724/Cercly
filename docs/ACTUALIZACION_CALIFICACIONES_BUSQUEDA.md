@@ -9,9 +9,9 @@ Registro persistente de progreso. Rama `feature/ratings-smart-search`, creada de
 |---|---|---|
 | 0. Auditoría | Completado | Este documento |
 | 1. Backend de calificaciones | Completado (local, PG16 y PG17) | Migración `20261203090000`, 80/80 pgTAP en supabase/postgres 17.11, concurrencia 40 y 60 sesiones |
-| 2. Frontend de calificaciones | Pendiente | Requiere Flutter SDK para analizar y probar |
+| 2. Frontend de calificaciones | En curso | Flag `CERCLY_CALIFICACIONES` (apagado), resumen embebido, detalle con estrellas; 40 pruebas Flutter nuevas |
 | 3. Productos y servicios | Pendiente | |
-| 4. Motor de búsqueda | Completado (local, PG17) | Migración `20261203120000`, 113/113 pgTAP, rendimiento realista y extremo en `docs/BUSQUEDA_V2.md` |
+| 4. Motor de búsqueda | Completado (local, PG17) | Migración `20261203120000`, 113/113 pgTAP, harness oficial en verde, rendimiento realista y extremo en `docs/BUSQUEDA_V2.md` |
 | 5. Interfaz del buscador | Pendiente | |
 | 6. Paneles y moderación | Backend listo (RPC admin y propietario); UI pendiente | |
 | 7. Calidad y seguridad | Parcial | SQL local; sin Flutter ni dispositivo |
@@ -240,6 +240,84 @@ Diseño, ponderaciones, pruebas y mediciones: [`BUSQUEDA_V2.md`](BUSQUEDA_V2.md)
 - Actualizar la declaración de seguridad de datos de Play: las calificaciones son
   contenido generado por usuarios vinculado a la cuenta.
 
+## Integración tras el PR #46 (03/12/2026)
+
+- `origin/develop` = `c743df5` (merge commit del PR #46; CI «Validar Cercly STAGING»
+  en verde, run 47049248765, según el titular).
+- Rebase de `feature/ratings-smart-search`: los 14 commits propios se conservan
+  idénticos (`git range-diff` sin cambios de contenido). Ninguno estaba ya en
+  `develop`: `99ae4a3` (runner como `supabase_admin`) no forma parte de `c743df5` y se
+  reaplicó como `dc61cff`. Sin conflictos. Antes se creó la rama de respaldo
+  `backup/ratings-antes-rebase-202612030121`.
+- `git am bloque1-fix-lista-supresion.patch`: se aplicó sin conflictos (`9085590`).
+- Manifiesto del harness: `20261203090000` y `20261203120000` al final de la cadena,
+  con sus suites, la huella de datos y una nueva pasada de las suites de supresión
+  (`26a2f66`).
+- Resultados contra la línea base `c743df5`:
+  - **Harness oficial** (`scripts/test_supabase_security_local.py`): «Todas las
+    suites SQL aprobaron», salida 0, 46 ejecuciones de suite sin fallos.
+    Calificaciones 81/81 y buscador 113/113; la supresión con los Bloques 1 y 4 da
+    24/24, 42/42 y 15/15; Play simulado 24/24.
+  - **`suites_supabase_pg17.sh`**, como `supabase_admin`:
+    - `c743df5`: 56 migraciones, 883 ok / 75 not_ok, 23 PASS / 15 FAIL;
+    - rama: 58 migraciones, 1077 / 75, 25 / 15.
+    - La diferencia son las dos suites nuevas (81/81 con la guarda de FK, ok 13 y
+      14, y 113/113). Las demás tienen salida TAP idéntica, salvo marcas de tiempo.
+    - Los 75 not_ok y los 15 FAIL son los de `develop`. `admin_estadisticas_alpha`
+      necesita la semilla del harness, donde pasa 7/7.
+  - **Flutter** (`d2fbaf8`, mismo Dart que `c743df5`): analyze sin incidencias; 545
+    aprobadas, 28 omitidas, 0 fallos.
+- Push con `--force-with-lease` solo de esta rama: `10b2c5c...d2fbaf8`.
+
+## Bloque 2. Frontend de calificaciones (en curso)
+
+- **Flag** `CERCLY_CALIFICACIONES` (`lib/config/calificaciones_options.dart`):
+  - apagado por defecto;
+  - apagado, la app no pide `resumen_calificaciones` ni llama a las RPC de
+    calificaciones, así que es compatible con Producción sin la migración;
+  - activación: `--dart-define=CERCLY_CALIFICACIONES=true`, solo contra un backend con
+    `20261203090000`.
+- **Capas** (`lib/features/calificaciones/`):
+  - modelo `ResumenCalificacion`;
+  - repositorio `CalificacionRepository` y `CalificacionService` (RPC y lectura de una
+    fila de resumen);
+  - `CalificacionController` (`ChangeNotifier`): el único que consulta;
+  - widgets sin consultas: `ResumenCalificacionView` y
+    `CalificarEstablecimientoCard`.
+- **Sin N+1:** el listado, el mapa y el detalle reciben el resumen embebido en el
+  mismo `select` de establecimientos (`resumen_calificaciones(total,promedio)`, 1:1
+  por PK = FK). Solo se usan columnas con grant público.
+  - Al abrir el detalle se hace una sola llamada (`mi_calificacion_establecimiento`)
+    y solo si hay sesión.
+  - Tras eliminar se relee una fila de resumen.
+- **Presentación:**
+  - «★ 4,6 (28 calificaciones)», con coma decimal; en tarjetas, «4,6 (28)»;
+  - «Sin calificaciones» cuando no hay fila, nunca cero estrellas.
+- **Detalle:**
+  - cinco estrellas con etiqueta y `Semantics` («4 estrellas: Buena») y área táctil
+    de 48 px;
+  - estados de carga y de guardado, confirmación (SnackBar) y error;
+  - edición tocando otra estrella y eliminación con diálogo de confirmación;
+  - colores Sky (`warning` para las estrellas), probado con los temas día y noche.
+- **Errores:** mensajes fijos en el cliente por SQLSTATE, sin texto técnico del
+  servidor. 42501: «No puedes calificar un establecimiento que administras». P0002: no
+  disponible. 54000: límite diario. 28000: sesión vencida, con botón para iniciar
+  sesión. 22023/22P02: rango. También errores de red.
+- **Propietario:** el detalle no muestra las estrellas cuando la persona es el
+  `propietario_id` de la ficha. El servidor también excluye a los miembros.
+- **Pruebas:**
+  - `test/features/calificaciones/`: 40 pruebas de repositorio, controlador y
+    widgets;
+  - suite completa: 585 aprobadas, 28 omitidas, 0 fallos (línea base 545 / 28);
+  - `flutter analyze`: sin incidencias.
+- **Pendiente:**
+  - comprobar el embebido y las RPC contra PostgREST real (Staging, cuando se
+    autorice), porque en local no hay PostgREST;
+  - prueba manual en dispositivo;
+  - resultados de búsqueda v2 (Bloque 5);
+  - panel del propietario con distribución (Bloque 6);
+  - cola de moderación en el panel administrativo (Bloque 6).
+
 ## Checklist del Bloque 8 (acumulado)
 
 Requisitos del paquete según la sección 9: contenido de las migraciones, orden,
@@ -267,6 +345,9 @@ y comprobaciones posteriores. Se aplica primero en Staging y solo con autorizaci
   `vacuum (analyze) public.establecimientos;` y
   `vacuum (analyze) public.promociones;`. Procedimiento en
   `supabase/importacion_osm_tulcan/README.md`.
+- [ ] Compilar con `--dart-define=CERCLY_CALIFICACIONES=true` solo después de aplicar
+  `20261203090000` en el entorno de destino. Con el flag apagado, la app es
+  compatible con el esquema actual.
 - [x] Manifiesto del harness actualizado con las migraciones de los Bloques 1 y 4
   (`scripts/test_supabase_security_local.py`).
 
