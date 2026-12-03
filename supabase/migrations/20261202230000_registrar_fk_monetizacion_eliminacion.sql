@@ -10,7 +10,15 @@
 -- instalaciones y entregas de difusión; tester del laboratorio USB): deben
 -- suprimirse con la cuenta, como ya indican sus FK en cascada. Se copia la
 -- definición vigente de 20261120034446_controles_ugc_cercly.sql y se añaden
--- solo esas cuatro filas. Sin cambios de datos ni de permisos.
+-- esas cuatro filas. Sin cambios de datos ni de permisos.
+--
+-- Orden de despliegue (03/12/2026). Esta migración no está aplicada en ningún
+-- entorno remoto, y Producción recibirá antes las de calificaciones
+-- (20261203090000), aunque su versión sea posterior. Por eso la lista incluye
+-- también las 2 filas de calificaciones y es IDÉNTICA a la de 20261203090000:
+-- da igual cuál de las dos se aplique la última. Una fila cuya tabla aún no
+-- existe nunca coincide con pg_constraint, así que es inocua. Toda redefinición
+-- futura debe partir de esta lista y mantener ambas copias iguales.
 
 begin;
 
@@ -45,7 +53,9 @@ returns boolean language sql stable security definer set search_path='' as $$
     ('cercly_difusion_privado','preferencias','preferencias_usuario_fkey','usuario','c'),
     ('cercly_difusion_privado','instalaciones','instalaciones_usuario_fkey','usuario','c'),
     ('cercly_difusion_privado','entregas','entregas_usuario_fkey','usuario','c'),
-    ('cercly_comercial_privado','play_usb_piloto','play_usb_piloto_tester_fkey','tester','c')
+    ('cercly_comercial_privado','play_usb_piloto','play_usb_piloto_tester_fkey','tester','c'),
+    ('cercly_calificaciones_privado','calificaciones','calificaciones_usuario_id_fkey','usuario_id','c'),
+    ('cercly_calificaciones_privado','moderacion','moderacion_actor_id_fkey','actor_id','n')
   ) known(schema_name,table_name,constraint_name,column_name,delete_action)
    on n.nspname=known.schema_name and t.relname=known.table_name and c.conname=known.constraint_name
   where c.oid=p_constraint and c.contype='f' and c.convalidated

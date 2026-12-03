@@ -4,6 +4,9 @@ import 'dart:async';
 
 import 'package:flutter/foundation.dart';
 
+import '../../../config/busqueda_options.dart';
+import '../../busqueda/models/busqueda_models.dart';
+import '../../busqueda/services/busqueda_v2_repository.dart';
 import '../../categorias/models/categoria_model.dart';
 import '../../categorias/models/subcategoria_model.dart';
 import '../../categorias/services/categoria_publica_service.dart';
@@ -22,7 +25,17 @@ class ExplorarController extends ChangeNotifier {
     CategoriaPublicaRepository? categoriaService,
     UbicacionService? ubicacionService,
     PreferenciasUsuarioService? preferenciasService,
-  }) : _establecimientoService =
+    BusquedaV2Repository? busquedaV2,
+    bool usarBusquedaV2 = BusquedaOptions.v2Habilitada,
+  }) : _busquedaV2 = !usarBusquedaV2
+           ? null
+           : busquedaV2 ??
+                 (establecimientoService == null
+                     ? null
+                     : establecimientoService is BusquedaV2Repository
+                     ? establecimientoService as BusquedaV2Repository
+                     : null),
+       _establecimientoService =
            establecimientoService ?? EstablecimientoPublicoService(),
        _establecimientosPublicos = establecimientoService == null
            ? EstablecimientoPublicoService()
@@ -34,7 +47,29 @@ class ExplorarController extends ChangeNotifier {
        _preferenciasService =
            preferenciasService ?? PreferenciasUsuarioService() {
     UgcService.cambios.addListener(_cambioUgc);
+    if (usarBusquedaV2 &&
+        _busquedaV2 == null &&
+        establecimientoService == null) {
+      _busquedaV2Propio = _establecimientosPublicos;
+    }
   }
+
+  /// Buscador v2 (flag CERCLY_BUSQUEDA_V2). Null con el flag apagado.
+  final BusquedaV2Repository? _busquedaV2;
+  BusquedaV2Repository? _busquedaV2Propio;
+  BusquedaV2Repository? get _repoV2 => _busquedaV2 ?? _busquedaV2Propio;
+
+  /// El buscador v2 está habilitado y disponible en el backend.
+  bool get busquedaV2Activa =>
+      _repoV2 != null && BusquedaV2Disponibilidad.instancia.disponible;
+
+  /// Sugerencias del buscador v2 para el texto actual (vacías sin v2).
+  List<SugerenciaBusqueda> sugerencias = const [];
+  int _versionSugerencias = 0;
+  Timer? _temporizadorSugerencias;
+  static const Duration _esperaSugerencias = Duration(milliseconds: 250);
+  // El servidor admite desplazamientos hasta 1000.
+  static const int _desplazamientoMaximoV2 = 1000;
 
   static const radiosDisponibles = <int>[500, 1000, 2000, 5000, 10000];
 
@@ -279,6 +314,7 @@ class ExplorarController extends ChangeNotifier {
     if (busqueda == valor) return;
     busqueda = valor;
     _temporizadorBusqueda?.cancel();
+    _programarSugerencias();
     notifyListeners();
 
     _temporizadorBusqueda = Timer(_esperaBusqueda, () {
@@ -289,9 +325,57 @@ class ExplorarController extends ChangeNotifier {
   Future<void> limpiarBusqueda() async {
     if (busqueda.isEmpty) return;
     _temporizadorBusqueda?.cancel();
+    _limpiarSugerencias();
     busqueda = '';
     notifyListeners();
     await buscar();
+  }
+
+  /// Usa una sugerencia como búsqueda y consulta sin esperar el debounce.
+  Future<void> aplicarSugerencia(SugerenciaBusqueda sugerencia) async {
+    _temporizadorBusqueda?.cancel();
+    _limpiarSugerencias();
+    busqueda = sugerencia.texto;
+    notifyListeners();
+    await buscar();
+  }
+
+  void _limpiarSugerencias() {
+    _temporizadorSugerencias?.cancel();
+    _versionSugerencias++;
+    sugerencias = const [];
+  }
+
+  void _programarSugerencias() {
+    _temporizadorSugerencias?.cancel();
+    final repo = _repoV2;
+    final texto = busqueda.trim();
+    if (repo == null ||
+        !BusquedaV2Disponibilidad.instancia.disponible ||
+        texto.length < 2) {
+      _versionSugerencias++;
+      sugerencias = const [];
+      return;
+    }
+    final version = ++_versionSugerencias;
+    _temporizadorSugerencias = Timer(_esperaSugerencias, () async {
+      try {
+        final nuevas = await repo.sugerencias(texto);
+        if (_disposed || version != _versionSugerencias) return;
+        sugerencias = nuevas;
+      } on BusquedaV2NoDisponible catch (error) {
+        BusquedaV2Disponibilidad.instancia.marcarNoDisponible(
+          codigo: error.codigo,
+        );
+        if (_disposed || version != _versionSugerencias) return;
+        sugerencias = const [];
+      } catch (_) {
+        // Las sugerencias son opcionales: un fallo no interrumpe la búsqueda.
+        if (_disposed || version != _versionSugerencias) return;
+        sugerencias = const [];
+      }
+      notifyListeners();
+    });
   }
 
   Future<void> buscar({bool reiniciar = true}) async {
@@ -306,6 +390,15 @@ class ExplorarController extends ChangeNotifier {
 
     try {
       final desplazamiento = reiniciar ? 0 : establecimientos.length;
+      final v2 = await _buscarV2(posicion, desplazamiento);
+      if (v2 != null) {
+        if (versionConsulta != _versionConsulta) return;
+        establecimientos = reiniciar ? v2 : [...establecimientos, ...v2];
+        hayMasResultados =
+            v2.length == _tamanoPagina &&
+            establecimientos.length <= _desplazamientoMaximoV2;
+        return;
+      }
       final nuevos = posicion == null
           ? await _establecimientoService.listar(
               categoriaId: categoriaId,
@@ -342,6 +435,42 @@ class ExplorarController extends ChangeNotifier {
     }
   }
 
+  /// Resultados del buscador v2, o null para usar el buscador anterior: sin
+  /// texto (el listado y los filtros siguen igual), con el flag apagado o si
+  /// el backend no tiene la RPC (se recuerda durante la sesión).
+  Future<List<EstablecimientoPublicoModel>?> _buscarV2(
+    UbicacionUsuario? posicion,
+    int desplazamiento,
+  ) async {
+    final repo = _repoV2;
+    final texto = busqueda.trim();
+    if (repo == null ||
+        texto.isEmpty ||
+        !BusquedaV2Disponibilidad.instancia.disponible) {
+      return null;
+    }
+    if (desplazamiento > _desplazamientoMaximoV2) return const [];
+    try {
+      return await repo.buscarV2(
+        texto: texto,
+        latitud: posicion?.latitud,
+        longitud: posicion?.longitud,
+        radioMetros: posicion == null ? null : radioMetros,
+        categoriaId: categoriaId,
+        subcategoriaIds: subcategoriaId == null ? null : [subcategoriaId!],
+        soloPromociones: soloPromociones,
+        limite: _tamanoPagina,
+        desplazamiento: desplazamiento,
+      );
+    } on BusquedaV2NoDisponible catch (error) {
+      BusquedaV2Disponibilidad.instancia.marcarNoDisponible(
+        codigo: error.codigo,
+      );
+      sugerencias = const [];
+      return null;
+    }
+  }
+
   Future<void> cargarMas() => buscar(reiniciar: false);
 
   Future<bool> abrirAjustesUbicacion() =>
@@ -367,6 +496,7 @@ class ExplorarController extends ChangeNotifier {
     _disposed = true;
     _versionConsulta++;
     _temporizadorBusqueda?.cancel();
+    _temporizadorSugerencias?.cancel();
     super.dispose();
   }
 }

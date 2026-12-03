@@ -1,6 +1,10 @@
 import 'package:flutter/material.dart';
 
+import '../../../config/calificaciones_options.dart';
 import '../../../sky/sky_theme.dart';
+import '../../busqueda/models/busqueda_models.dart';
+import '../../calificaciones/calificaciones_disponibilidad.dart';
+import '../../calificaciones/widgets/resumen_calificacion_view.dart';
 import '../../establecimientos/models/establecimiento_publico_model.dart';
 
 /// Ficha compacta compartida por resultados y recomendaciones.
@@ -8,24 +12,59 @@ class TarjetaEstablecimientoPublico extends StatelessWidget {
   const TarjetaEstablecimientoPublico({
     required this.establecimiento,
     required this.onTap,
+    this.mostrarCalificacion = CalificacionesOptions.habilitadas,
     super.key,
   });
   final EstablecimientoPublicoModel establecimiento;
   final VoidCallback onTap;
 
+  /// Muestra el resumen ya embebido en el modelo; la tarjeta no consulta nada.
+  final bool mostrarCalificacion;
+
   @override
   Widget build(BuildContext context) {
+    if (!mostrarCalificacion) return _construir(context, false);
+    // Se oculta si el backend resultó no tener calificaciones en esta sesión.
+    return ValueListenableBuilder<bool>(
+      valueListenable: CalificacionesDisponibilidad.instancia,
+      builder: (context, disponible, _) => _construir(context, disponible),
+    );
+  }
+
+  Widget _construir(BuildContext context, bool mostrarCalificacion) {
     final sky = SkyPalette.of(context);
     final category = establecimiento.categoria.nombre.trim();
     final distance = establecimiento.distanciaFormateada;
     final icon = _iconoCategoria(establecimiento.categoria);
     final hasPhoto = establecimiento.urlFotoPortada?.trim().isNotEmpty == true;
+    // Resultado del buscador v2: línea «★ 4,5 · 450 m» solo con datos reales y
+    // la coincidencia devuelta por el servidor.
+    final coincidencia = establecimiento.coincidencia;
+    final esResultadoV2 = coincidencia != null;
+    final resumen = mostrarCalificacion ? establecimiento.calificacion : null;
+    final distanciaV2 = formatearDistanciaBusqueda(
+      establecimiento.distanciaMetros,
+    );
+    final lineaDatosV2 = [
+      if (resumen != null) '★ ${resumen.promedioTexto}',
+      ?distanciaV2,
+    ].join(' · ');
+    final lineaCoincidencia = coincidencia?.linea;
     return Semantics(
       button: true,
       label: [
         establecimiento.nombre,
         if (category.isNotEmpty) category,
-        if (distance.isNotEmpty) distance,
+        if (esResultadoV2) ...[
+          ?resumen?.etiquetaAccesible,
+          ?distanciaV2,
+          ?lineaCoincidencia,
+        ] else ...[
+          if (distance.isNotEmpty) distance,
+          if (mostrarCalificacion)
+            establecimiento.calificacion?.etiquetaAccesible ??
+                'Sin calificaciones',
+        ],
         if (establecimiento.tienePromociones) 'Promoción activa',
       ].join(', '),
       child: Material(
@@ -96,7 +135,36 @@ class TarjetaEstablecimientoPublico extends StatelessWidget {
                           ),
                         ],
                       ),
-                      if (distance.isNotEmpty ||
+                      if (esResultadoV2) ...[
+                        if (lineaDatosV2.isNotEmpty) ...[
+                          const SizedBox(height: 6),
+                          Text(
+                            lineaDatosV2,
+                            key: const Key('datos-resultado-busqueda'),
+                            style: TextStyle(
+                              color: sky.text,
+                              fontSize: 12,
+                              fontWeight: FontWeight.w700,
+                            ),
+                          ),
+                        ],
+                        if (lineaCoincidencia != null) ...[
+                          const SizedBox(height: 4),
+                          Text(
+                            lineaCoincidencia,
+                            key: const Key('coincidencia-busqueda'),
+                            maxLines: 2,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              color: sky.muted,
+                              fontSize: 11.5,
+                              fontStyle: FontStyle.italic,
+                            ),
+                          ),
+                        ],
+                      ],
+                      if (!esResultadoV2 &&
+                              (distance.isNotEmpty || mostrarCalificacion) ||
                           establecimiento.tienePromociones) ...[
                         const SizedBox(height: 7),
                         Wrap(
@@ -104,7 +172,12 @@ class TarjetaEstablecimientoPublico extends StatelessWidget {
                           runSpacing: 5,
                           crossAxisAlignment: WrapCrossAlignment.center,
                           children: [
-                            if (distance.isNotEmpty)
+                            if (mostrarCalificacion && !esResultadoV2)
+                              ResumenCalificacionView(
+                                resumen: establecimiento.calificacion,
+                                compacto: true,
+                              ),
+                            if (distance.isNotEmpty && !esResultadoV2)
                               Row(
                                 key: const Key('distancia-establecimiento'),
                                 mainAxisSize: MainAxisSize.min,

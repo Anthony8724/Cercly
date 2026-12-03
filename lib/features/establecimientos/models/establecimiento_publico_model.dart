@@ -1,3 +1,6 @@
+import '../../busqueda/models/busqueda_models.dart';
+import '../../calificaciones/models/calificacion_models.dart';
+
 class CategoriaPublicaModel {
   const CategoriaPublicaModel({
     required this.id,
@@ -102,6 +105,9 @@ class EstablecimientoPublicoModel {
     this.fuente,
     this.estadoReclamo,
     this.tienePropietario = false,
+    this.propietarioId,
+    this.calificacion,
+    this.coincidencia,
   });
 
   final String id;
@@ -126,6 +132,16 @@ class EstablecimientoPublicoModel {
   final String? fuente;
   final String? estadoReclamo;
   final bool tienePropietario;
+
+  /// Solo para no ofrecer calificar el propio negocio; el servidor lo impide.
+  final String? propietarioId;
+
+  /// Resumen embebido (`resumen_calificaciones`) cuando las calificaciones
+  /// están habilitadas. `null` = «Sin calificaciones» o no solicitado.
+  final ResumenCalificacion? calificacion;
+
+  /// Solo en resultados del buscador v2: por qué coincide con la búsqueda.
+  final CoincidenciaBusqueda? coincidencia;
 
   bool get esReclamable =>
       fuente == 'osm' && estadoReclamo == 'no_reclamado' && !tienePropietario;
@@ -155,6 +171,8 @@ class EstablecimientoPublicoModel {
     double? distanciaMetros,
     bool? tienePromocionesRpc,
     String? estadoHorario,
+    ResumenCalificacion? calificacion,
+    CoincidenciaBusqueda? coincidencia,
   }) {
     return EstablecimientoPublicoModel(
       id: id,
@@ -179,6 +197,9 @@ class EstablecimientoPublicoModel {
       fuente: fuente,
       estadoReclamo: estadoReclamo,
       tienePropietario: tienePropietario,
+      propietarioId: propietarioId,
+      calificacion: calificacion ?? this.calificacion,
+      coincidencia: coincidencia ?? this.coincidencia,
     );
   }
 
@@ -229,6 +250,10 @@ class EstablecimientoPublicoModel {
       fuente: datos['fuente'] as String?,
       estadoReclamo: datos['estado_reclamo'] as String?,
       tienePropietario: datos['propietario_id'] != null,
+      propietarioId: datos['propietario_id'] as String?,
+      calificacion: ResumenCalificacion.desdeEmbebido(
+        datos['resumen_calificaciones'],
+      ),
       fotoPortadaId: fotosDatos.isEmpty
           ? null
           : fotosDatos.first['id'] as String?,

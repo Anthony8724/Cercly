@@ -31,6 +31,7 @@ val releaseDefine = "CERCLY_ANDROID_RELEASE_103"
 val isIntegrated = firebaseBuildDefines.any { it.substringBefore("=") == releaseDefine }
 val willIncludeGeofencing = isIntegrated && "CERCLY_103_GEOFENCING=true" in firebaseBuildDefines
 val isBillingFunctional = isIntegrated || firebaseBuildDefines.any { it.substringBefore("=") == functionalDefine }
+val release110Defines = setOf("CERCLY_CALIFICACIONES", "CERCLY_BUSQUEDA_V2", "CERCLY_OFERTAS")
 if (isBillingRecognition || isBillingFunctional) {
     val toolDefines = mapOf(
         "FLUTTER_VERSION" to Regex("[0-9]+\\.[0-9]+\\.[0-9]+(?:[-+.][0-9A-Za-z.-]{1,20})?"),
@@ -50,9 +51,12 @@ if (isBillingRecognition || isBillingFunctional) {
         "AUTH_MICROSOFT_ENABLED" to Regex("true|false"),
         "AUTH_FACEBOOK_ENABLED" to Regex("true|false"),
         "AUTH_PHONE_ENABLED" to Regex("true|false"),
-        "FLUTTER_BUILD_NAME" to Regex.escape("1.0.3").toRegex(),
-        "FLUTTER_BUILD_NUMBER" to Regex("30"),
-    ) + (if (isIntegrated) mapOf("CERCLY_103_GEOFENCING" to Regex("true|false")) else emptyMap())
+        "FLUTTER_BUILD_NAME" to if (isIntegrated) Regex("1\\.0\\.3|1\\.1\\.0") else Regex("1\\.0\\.3"),
+        "FLUTTER_BUILD_NUMBER" to if (isIntegrated) Regex("30|31") else Regex("30"),
+    ) + (if (isIntegrated) {
+        mapOf("CERCLY_103_GEOFENCING" to Regex("true|false")) +
+            release110Defines.associateWith { Regex("true|false") }
+    } else emptyMap())
     else toolDefines + (recognitionDefine to Regex("true"))
     val requeridos = if (isBillingFunctional) {
         setOf(if (isIntegrated) releaseDefine else functionalDefine, "SUPABASE_URL", "SUPABASE_PUBLISHABLE_KEY")
@@ -109,8 +113,23 @@ android {
         if (isBillingRecognition && (versionCode != 29 || versionName != "1.0.2")) {
             throw GradleException("Reconocimiento Billing requiere la versión provisional 1.0.2 (29).")
         }
-        if (isBillingFunctional && (versionCode != 30 || versionName != "1.0.3")) {
+        val isRelease103Version = versionCode == 30 && versionName == "1.0.3"
+        val isRelease110Version = isIntegrated && versionCode == 31 && versionName == "1.1.0"
+        if (isBillingFunctional && !isRelease103Version && !isRelease110Version) {
+            if (isIntegrated) {
+                throw GradleException("El perfil integrado requiere Cercly 1.0.3 (30) o 1.1.0 (31).")
+            }
             throw GradleException("Billing funcional requiere la versión provisional 1.0.3 (30).")
+        }
+        if (isIntegrated) {
+            val defines = firebaseBuildDefines.associate { it.substringBefore("=") to it.substringAfter("=", "") }
+            if (defines["FLUTTER_BUILD_NAME"]?.let { it != versionName } == true ||
+                defines["FLUTTER_BUILD_NUMBER"]?.let { it != versionCode.toString() } == true) {
+                throw GradleException("La versión de los parámetros Flutter debe coincidir con la versión del AAB.")
+            }
+            if (!isRelease110Version && release110Defines.any { it in defines }) {
+                throw GradleException("Las banderas de calificaciones, búsqueda v2 y ofertas requieren Cercly 1.1.0 (31).")
+            }
         }
     }
 
