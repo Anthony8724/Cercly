@@ -3,6 +3,7 @@ import 'dart:math' as math;
 import 'package:supabase_flutter/supabase_flutter.dart';
 
 import '../../../config/calificaciones_options.dart';
+import '../../calificaciones/calificaciones_disponibilidad.dart';
 import '../models/establecimiento_publico_model.dart';
 import '../models/turno_horario.dart';
 import 'estado_horario_service.dart';
@@ -117,8 +118,35 @@ class EstablecimientoPublicoService
       ? '$_columnasPublicas$columnasCalificaciones'
       : _columnasPublicas;
 
-  String get _columnas =>
-      columnasPublicas(incluirCalificaciones: incluirCalificaciones);
+  bool get _incluirResumen =>
+      incluirCalificaciones &&
+      CalificacionesDisponibilidad.instancia.disponible;
+
+  /// Ejecuta un select de fichas públicas con el resumen embebido si procede.
+  /// Si el backend no tiene la relación (sin la migración de calificaciones),
+  /// repite la consulta una sola vez sin el embebido y oculta las
+  /// calificaciones el resto de la sesión: el listado nunca cae por ellas.
+  Future<T> _consultarFichas<T>(
+    Future<T> Function(String columnas) consulta,
+  ) async {
+    final incluir = _incluirResumen;
+    try {
+      return await consulta(columnasPublicas(incluirCalificaciones: incluir));
+    } on PostgrestException catch (error) {
+      final codigo = CalificacionesDisponibilidad.codigoDe(
+        codigo: error.code,
+        mensaje: error.message,
+      );
+      if (!incluir || !CalificacionesDisponibilidad.esFaltaDeEsquema(codigo)) {
+        rethrow;
+      }
+      CalificacionesDisponibilidad.instancia.marcarNoDisponible(
+        'select de establecimientos',
+        codigo: codigo,
+      );
+      return consulta(columnasPublicas(incluirCalificaciones: false));
+    }
+  }
 
   @override
   Future<List<EstablecimientoPublicoModel>> listar({
@@ -154,24 +182,25 @@ class EstablecimientoPublicoService
       );
     }
 
-    var consulta = _supabase
-        .from('establecimientos')
-        .select(_columnas)
-        .eq('estado', 'aprobado')
-        .eq('publicable', true);
-
     final categoria = categoriaId?.trim();
+    final respuesta = await _consultarFichas((columnas) {
+      var consulta = _supabase
+          .from('establecimientos')
+          .select(columnas)
+          .eq('estado', 'aprobado')
+          .eq('publicable', true);
 
-    if (categoria != null && categoria.isNotEmpty) {
-      consulta = consulta.eq('categoria_id', categoria);
-    }
-    if (categoriasIds != null && categoriasIds.isNotEmpty) {
-      consulta = consulta.inFilter('categoria_id', categoriasIds.toList());
-    }
+      if (categoria != null && categoria.isNotEmpty) {
+        consulta = consulta.eq('categoria_id', categoria);
+      }
+      if (categoriasIds != null && categoriasIds.isNotEmpty) {
+        consulta = consulta.inFilter('categoria_id', categoriasIds.toList());
+      }
 
-    final respuesta = await consulta
-        .order('nombre')
-        .range(desplazamiento, desplazamiento + limite - 1);
+      return consulta
+          .order('nombre')
+          .range(desplazamiento, desplazamiento + limite - 1);
+    });
     var filas = List<Map<String, dynamic>>.from(respuesta)
         .where(_tieneCoordenadasValidas)
         .toList(growable: false);
@@ -329,12 +358,14 @@ class EstablecimientoPublicoService
 
     final filasDetalles = _cargarDetallesPublicos == null
         ? List<Map<String, dynamic>>.from(
-            await _supabase
-                .from('establecimientos')
-                .select(_columnas)
-                .inFilter('id', ids)
-                .eq('estado', 'aprobado')
-                .eq('publicable', true),
+            await _consultarFichas(
+              (columnas) => _supabase
+                  .from('establecimientos')
+                  .select(columnas)
+                  .inFilter('id', ids)
+                  .eq('estado', 'aprobado')
+                  .eq('publicable', true),
+            ),
           )
         : await _cargarDetallesPublicos(ids);
 
@@ -445,13 +476,15 @@ class EstablecimientoPublicoService
       longitudUsuario: longitudUsuario,
     );
 
-    final respuesta = await _supabase
-        .from('establecimientos')
-        .select(_columnas)
-        .eq('id', id)
-        .eq('estado', 'aprobado')
-        .eq('publicable', true)
-        .maybeSingle();
+    final respuesta = await _consultarFichas(
+      (columnas) => _supabase
+          .from('establecimientos')
+          .select(columnas)
+          .eq('id', id)
+          .eq('estado', 'aprobado')
+          .eq('publicable', true)
+          .maybeSingle(),
+    );
 
     if (respuesta == null) return null;
 

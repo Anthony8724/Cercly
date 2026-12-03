@@ -102,12 +102,19 @@ class ResultadoCalificacion {
 
 /// Error de calificaciones con un mensaje apto para la persona usuaria.
 class CalificacionException implements Exception {
-  const CalificacionException(this.mensaje, {this.codigo});
+  const CalificacionException(
+    this.mensaje, {
+    this.codigo,
+    this.faltaEnBackend = false,
+  });
 
   final String mensaje;
   final String? codigo;
 
   bool get requiereSesion => codigo == '28000';
+
+  /// El backend no tiene la tabla, la relación o la RPC de calificaciones.
+  final bool faltaEnBackend;
 
   @override
   String toString() => mensaje;

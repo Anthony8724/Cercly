@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 
 import '../../../config/calificaciones_options.dart';
 import '../../../sky/sky_theme.dart';
+import '../../calificaciones/calificaciones_disponibilidad.dart';
 import '../../calificaciones/widgets/resumen_calificacion_view.dart';
 import '../../establecimientos/models/establecimiento_publico_model.dart';
 
@@ -21,6 +22,15 @@ class TarjetaEstablecimientoPublico extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    if (!mostrarCalificacion) return _construir(context, false);
+    // Se oculta si el backend resultó no tener calificaciones en esta sesión.
+    return ValueListenableBuilder<bool>(
+      valueListenable: CalificacionesDisponibilidad.instancia,
+      builder: (context, disponible, _) => _construir(context, disponible),
+    );
+  }
+
+  Widget _construir(BuildContext context, bool mostrarCalificacion) {
     final sky = SkyPalette.of(context);
     final category = establecimiento.categoria.nombre.trim();
     final distance = establecimiento.distanciaFormateada;

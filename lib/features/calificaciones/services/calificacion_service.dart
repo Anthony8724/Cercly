@@ -4,6 +4,7 @@ import 'dart:io' show HttpException, SocketException;
 import 'package:http/http.dart' show ClientException;
 import 'package:supabase_flutter/supabase_flutter.dart';
 
+import '../calificaciones_disponibilidad.dart';
 import '../models/calificacion_models.dart';
 
 /// Operaciones de la persona usuaria sobre su propia calificación.
@@ -148,7 +149,17 @@ class CalificacionService implements CalificacionRepository {
   static CalificacionException traducirError(Object error) {
     if (error is CalificacionException) return error;
     if (error is PostgrestException) {
-      final codigo = error.code;
+      final codigo = CalificacionesDisponibilidad.codigoDe(
+        codigo: error.code,
+        mensaje: error.message,
+      );
+      if (CalificacionesDisponibilidad.esFaltaEnBackend(codigo)) {
+        return CalificacionException(
+          'Las calificaciones no están disponibles por ahora.',
+          codigo: codigo,
+          faltaEnBackend: true,
+        );
+      }
       final mensaje = switch (codigo) {
         '28000' => mensajeSesion,
         '42501' => mensajeAdministra,

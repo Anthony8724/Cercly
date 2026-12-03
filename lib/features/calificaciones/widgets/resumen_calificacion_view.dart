@@ -1,7 +1,42 @@
 import 'package:flutter/material.dart';
 
 import '../../../sky/sky_theme.dart';
+import '../calificaciones_disponibilidad.dart';
 import '../models/calificacion_models.dart';
+
+/// Muestra [ResumenCalificacionView] solo si las calificaciones están
+/// habilitadas por flag y disponibles en el backend durante esta sesión.
+class ResumenCalificacionDisponible extends StatelessWidget {
+  const ResumenCalificacionDisponible({
+    required this.habilitada,
+    required this.resumen,
+    this.compacto = false,
+    this.separacion = 0,
+    super.key,
+  });
+
+  final bool habilitada;
+  final ResumenCalificacion? resumen;
+  final bool compacto;
+  final double separacion;
+
+  @override
+  Widget build(BuildContext context) {
+    if (!habilitada) return const SizedBox.shrink();
+    return ValueListenableBuilder<bool>(
+      valueListenable: CalificacionesDisponibilidad.instancia,
+      builder: (context, disponible, _) => !disponible
+          ? const SizedBox.shrink()
+          : Padding(
+              padding: EdgeInsets.only(top: separacion),
+              child: ResumenCalificacionView(
+                resumen: resumen,
+                compacto: compacto,
+              ),
+            ),
+    );
+  }
+}
 
 /// «★ 4,6 (28 calificaciones)» o «Sin calificaciones».
 ///

@@ -11,6 +11,7 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 
 import '../../../config/calificaciones_options.dart';
 import '../../auth/screens/login_screen.dart';
+import '../../calificaciones/calificaciones_disponibilidad.dart';
 import '../../calificaciones/controllers/calificacion_controller.dart';
 import '../../calificaciones/services/calificacion_service.dart';
 import '../../calificaciones/widgets/calificar_establecimiento_card.dart';
@@ -531,14 +532,22 @@ class _DetalleEstablecimientoScreenState
                           ),
                       ],
                     ),
-                    if (_calificaciones case final calificaciones?) ...[
-                      const SizedBox(height: 16),
-                      CalificarEstablecimientoCard(
-                        controller: calificaciones,
-                        esPropietario: _esPropietario,
-                        alIniciarSesion: _iniciarSesionParaCalificar,
+                    if (_calificaciones case final calificaciones?)
+                      // Si el backend no tiene calificaciones, la sección
+                      // desaparece y el resto del detalle sigue igual.
+                      ValueListenableBuilder<bool>(
+                        valueListenable: CalificacionesDisponibilidad.instancia,
+                        builder: (context, disponible, _) => !disponible
+                            ? const SizedBox.shrink()
+                            : Padding(
+                                padding: const EdgeInsets.only(top: 16),
+                                child: CalificarEstablecimientoCard(
+                                  controller: calificaciones,
+                                  esPropietario: _esPropietario,
+                                  alIniciarSesion: _iniciarSesionParaCalificar,
+                                ),
+                              ),
                       ),
-                    ],
                     const SizedBox(height: 22),
                     Text(
                       'Información',

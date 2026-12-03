@@ -1,5 +1,6 @@
 import 'package:flutter/foundation.dart';
 
+import '../calificaciones_disponibilidad.dart';
 import '../models/calificacion_models.dart';
 import '../services/calificacion_service.dart';
 
@@ -12,7 +13,12 @@ class CalificacionController extends ChangeNotifier {
     required this._repositorio,
     required this._estaAutenticado,
     ResumenCalificacion? resumenInicial,
-  }) : _resumen = resumenInicial;
+    CalificacionesDisponibilidad? disponibilidad,
+  }) : _resumen = resumenInicial,
+       _disponibilidad =
+           disponibilidad ?? CalificacionesDisponibilidad.instancia;
+
+  final CalificacionesDisponibilidad _disponibilidad;
 
   final String establecimientoId;
   final CalificacionRepository _repositorio;
@@ -133,9 +139,10 @@ class CalificacionController extends ChangeNotifier {
       try {
         final resumen = await _repositorio.resumen(establecimientoId);
         if (_vigente(operacion)) _resumen = resumen;
-      } on CalificacionException {
+      } on CalificacionException catch (error) {
         // El borrado ya se confirmó; el resumen se actualizará en la próxima
         // carga del listado. No se inventa un promedio local.
+        if (error.faltaEnBackend) _aplicarError(error);
       }
       return true;
     } on CalificacionException catch (error) {
@@ -157,6 +164,15 @@ class CalificacionController extends ChangeNotifier {
   }
 
   void _aplicarError(CalificacionException error) {
+    if (error.faltaEnBackend) {
+      // Backend sin la migración: se oculta la sección sin mostrar error.
+      _error = null;
+      _disponibilidad.marcarNoDisponible(
+        'RPC de calificaciones',
+        codigo: error.codigo,
+      );
+      return;
+    }
     _error = error.mensaje;
     _requiereSesion = error.requiereSesion;
   }

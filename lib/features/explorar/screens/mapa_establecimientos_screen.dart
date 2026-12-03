@@ -20,12 +20,16 @@ class MapaEstablecimientosScreen extends StatelessWidget {
     required this.controller,
     this.mostrarTiles = true,
     this.crearDetalle,
+    this.mostrarCalificaciones = CalificacionesOptions.habilitadas,
     super.key,
   });
 
   final ExplorarController controller;
   final bool mostrarTiles;
   final CrearDetalleEstablecimiento? crearDetalle;
+
+  /// Resumen embebido en la ficha del marcador (flag CERCLY_CALIFICACIONES).
+  final bool mostrarCalificaciones;
 
   @override
   Widget build(BuildContext context) {
@@ -204,12 +208,11 @@ class MapaEstablecimientosScreen extends StatelessWidget {
                           ),
                         ),
                         // Resumen ya embebido en el listado: sin peticiones.
-                        if (CalificacionesOptions.habilitadas) ...[
-                          const SizedBox(height: 6),
-                          ResumenCalificacionView(
-                            resumen: establecimiento.calificacion,
-                          ),
-                        ],
+                        ResumenCalificacionDisponible(
+                          habilitada: mostrarCalificaciones,
+                          resumen: establecimiento.calificacion,
+                          separacion: 6,
+                        ),
                         if (establecimiento.distanciaFormateada.isNotEmpty) ...[
                           const SizedBox(height: 7),
                           Row(
