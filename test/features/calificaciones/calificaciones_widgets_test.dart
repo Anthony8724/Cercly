@@ -457,7 +457,10 @@ void main() {
       expect(find.text('4,6 (28 calificaciones)'), findsOneWidget);
       expect(repo.llamadas, ['mi']);
 
-      await tester.tap(find.byKey(const Key('estrella-5')));
+      final estrella = find.byKey(const Key('estrella-5'));
+      await tester.ensureVisible(estrella);
+      await tester.pumpAndSettle();
+      await tester.tap(estrella.hitTestable());
       await tester.pumpAndSettle();
       expect(
         find.text('Gracias. Tu calificación quedó registrada.'),
