@@ -184,6 +184,31 @@ void main() {
     });
   });
 
+  testWidgets('título y resumen no compiten por ancho en pantalla pequeña', (
+    tester,
+  ) async {
+    final c = _controlador(_RepositorioFalso());
+    addTearDown(c.dispose);
+    await tester.pumpWidget(
+      _app(
+        Align(
+          alignment: Alignment.topLeft,
+          child: SizedBox(
+            width: 290,
+            child: CalificarEstablecimientoCard(
+              controller: c,
+              alIniciarSesion: () {},
+            ),
+          ),
+        ),
+      ),
+    );
+    expect(tester.takeException(), isNull);
+    final titulo = tester.getRect(find.text('Calificaciones'));
+    final resumen = tester.getRect(find.byKey(const Key('resumen-calificacion')));
+    expect(titulo.bottom, lessThan(resumen.top));
+  });
+
   group('resumen', () {
     testWidgets('«Sin calificaciones» sin fila; nunca cero estrellas', (
       tester,
@@ -432,7 +457,10 @@ void main() {
       expect(find.text('4,6 (28 calificaciones)'), findsOneWidget);
       expect(repo.llamadas, ['mi']);
 
-      await tester.tap(find.byKey(const Key('estrella-5')));
+      final estrella = find.byKey(const Key('estrella-5'));
+      await tester.ensureVisible(estrella);
+      await tester.pumpAndSettle();
+      await tester.tap(estrella.hitTestable());
       await tester.pumpAndSettle();
       expect(
         find.text('Gracias. Tu calificación quedó registrada.'),

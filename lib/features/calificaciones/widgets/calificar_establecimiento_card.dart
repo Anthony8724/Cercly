@@ -44,21 +44,16 @@ class CalificarEstablecimientoCard extends StatelessWidget {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Row(
-                children: [
-                  Expanded(
-                    child: Text(
-                      'Calificaciones',
-                      style: TextStyle(
-                        color: sky.text,
-                        fontSize: 18,
-                        fontWeight: FontWeight.w900,
-                      ),
-                    ),
-                  ),
-                  ResumenCalificacionView(resumen: controller.resumen),
-                ],
+              Text(
+                'Calificaciones',
+                style: TextStyle(
+                  color: sky.text,
+                  fontSize: 18,
+                  fontWeight: FontWeight.w900,
+                ),
               ),
+              const SizedBox(height: 6),
+              ResumenCalificacionView(resumen: controller.resumen),
               const SizedBox(height: 12),
               ..._contenido(context, sky),
             ],

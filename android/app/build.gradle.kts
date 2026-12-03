@@ -51,8 +51,8 @@ if (isBillingRecognition || isBillingFunctional) {
         "AUTH_MICROSOFT_ENABLED" to Regex("true|false"),
         "AUTH_FACEBOOK_ENABLED" to Regex("true|false"),
         "AUTH_PHONE_ENABLED" to Regex("true|false"),
-        "FLUTTER_BUILD_NAME" to if (isIntegrated) Regex("1\\.0\\.3|1\\.1\\.0") else Regex("1\\.0\\.3"),
-        "FLUTTER_BUILD_NUMBER" to if (isIntegrated) Regex("30|31") else Regex("30"),
+        "FLUTTER_BUILD_NAME" to if (isIntegrated) Regex("1\\.0\\.3|1\\.1\\.[01]") else Regex("1\\.0\\.3"),
+        "FLUTTER_BUILD_NUMBER" to if (isIntegrated) Regex("30|31|32") else Regex("30"),
     ) + (if (isIntegrated) {
         mapOf("CERCLY_103_GEOFENCING" to Regex("true|false")) +
             release110Defines.associateWith { Regex("true|false") }
@@ -114,10 +114,11 @@ android {
             throw GradleException("Reconocimiento Billing requiere la versión provisional 1.0.2 (29).")
         }
         val isRelease103Version = versionCode == 30 && versionName == "1.0.3"
-        val isRelease110Version = isIntegrated && versionCode == 31 && versionName == "1.1.0"
+        val isRelease110Version = isIntegrated && ((versionCode == 31 && versionName == "1.1.0") ||
+            (versionCode == 32 && versionName == "1.1.1"))
         if (isBillingFunctional && !isRelease103Version && !isRelease110Version) {
             if (isIntegrated) {
-                throw GradleException("El perfil integrado requiere Cercly 1.0.3 (30) o 1.1.0 (31).")
+                throw GradleException("El perfil integrado requiere Cercly 1.0.3 (30), 1.1.0 (31) o 1.1.1 (32).")
             }
             throw GradleException("Billing funcional requiere la versión provisional 1.0.3 (30).")
         }
@@ -128,7 +129,7 @@ android {
                 throw GradleException("La versión de los parámetros Flutter debe coincidir con la versión del AAB.")
             }
             if (!isRelease110Version && release110Defines.any { it in defines }) {
-                throw GradleException("Las banderas de calificaciones, búsqueda v2 y ofertas requieren Cercly 1.1.0 (31).")
+                throw GradleException("Las banderas de calificaciones, búsqueda v2 y ofertas requieren Cercly 1.1.0 (31) o 1.1.1 (32).")
             }
         }
     }

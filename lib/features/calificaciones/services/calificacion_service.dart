@@ -4,6 +4,7 @@ import 'dart:io' show HttpException, SocketException;
 import 'package:http/http.dart' show ClientException;
 import 'package:supabase_flutter/supabase_flutter.dart';
 
+import '../../../config/alpha_supabase_client.dart';
 import '../calificaciones_disponibilidad.dart';
 import '../models/calificacion_models.dart';
 
@@ -261,6 +262,11 @@ class CalificacionService
   /// mensaje técnico del servidor.
   static CalificacionException traducirError(Object error) {
     if (error is CalificacionException) return error;
+    if (error is AlphaOperationBlocked) {
+      return const CalificacionException(
+        'Esta operación no está habilitada en esta versión de Cercly.',
+      );
+    }
     if (error is PostgrestException) {
       final codigo = CalificacionesDisponibilidad.codigoDe(
         codigo: error.code,
