@@ -239,6 +239,53 @@ select pg_temp.como(pg_temp.u(4));
 select ok((select t.r from pg_temp.busca('comida casera', 3) as t(tipo text, texto text, r real)) is null,
   'una ficha retirada no aparece aunque tenga productos');
 
+-- Moderación de punta a punta: denuncia → revisión administrativa → retiro ---------
+reset role;
+select set_config('request.jwt.claims', '', true);
+select set_config('request.jwt.claim.sub', '', true);
+create function pg_temp.denuncia_de(p_nombre text) returns uuid language sql security definer as $$
+  select d.id from cercly_ugc_privado.denuncias d
+  join public.ofertas_establecimiento o on o.id = d.objetivo_id
+  where d.tipo = 'oferta' and o.nombre = p_nombre $$;
+create function pg_temp.retiro_de(p_nombre text) returns text language sql security definer as $$
+  select r.tipo || '|' || r.responsable_id from cercly_ugc_privado.retirados r
+  join public.ofertas_establecimiento o on o.id = r.objetivo_id
+  where o.nombre = p_nombre $$;
+create function pg_temp.estado_denuncia(p_nombre text) returns text language sql security definer as $$
+  select d.estado from cercly_ugc_privado.denuncias d where d.id = pg_temp.denuncia_de(p_nombre) $$;
+grant execute on function pg_temp.denuncia_de(text), pg_temp.retiro_de(text), pg_temp.estado_denuncia(text)
+  to anon, authenticated;
+-- Sesión del administrador recién iniciada (sesion_reciente exige < 5 minutos).
+update auth.sessions set created_at = now() where user_id = pg_temp.u(5);
+set local role authenticated;
+select pg_temp.como(pg_temp.u(1));
+select isnt(pg_temp.guardar(1, 'producto', 'Empanadas de viento'), null, 'el propietario publica un producto');
+select pg_temp.como(pg_temp.u(4));
+select is((select t.tipo from pg_temp.busca('empanadas', 1) as t(tipo text, texto text, r real)), 'producto_servicio',
+  'antes de moderar, el producto cuenta en el buscador');
+select isnt(public.ugc_denunciar('oferta', pg_temp.id_de('Empanadas de viento'), 'enganoso', 'Prueba sintética'), null,
+  'un visitante denuncia el producto');
+select throws_ok(format('select public.ugc_revisar_denuncia(%L, %L, %L)', pg_temp.denuncia_de('Empanadas de viento'),
+  'retirada', 'El visitante no modera'), '42501', null, 'un visitante no puede resolver denuncias');
+select pg_temp.como(pg_temp.u(5));
+select lives_ok(format('select public.ugc_revisar_denuncia(%L, %L, %L)', pg_temp.denuncia_de('Empanadas de viento'),
+  'retirada', 'Contenido engañoso confirmado en la revisión'), 'el administrador con sesión reciente retira el producto');
+select is(pg_temp.estado_denuncia('Empanadas de viento'), 'retirada', 'la denuncia queda resuelta como retirada');
+select is(pg_temp.retiro_de('Empanadas de viento'), 'oferta|' || pg_temp.u(1),
+  'retirados guarda el tipo oferta y como responsable al propietario del negocio');
+reset role;
+set local role anon;
+select set_config('request.jwt.claims', '', true);
+select set_config('request.jwt.claim.sub', '', true);
+select ok(not (pg_temp.publicos() @> array['Empanadas de viento']), 'tras el retiro deja de ser público');
+select is((select t.tipo from pg_temp.busca('empanadas', 1) as t(tipo text, texto text, r real)), null,
+  'y deja de contar en el buscador');
+reset role;
+set local role authenticated;
+select pg_temp.como(pg_temp.u(1));
+select ok((select retirado from public.ofertas_establecimiento_gestion(pg_temp.e(1)) where nombre = 'Empanadas de viento'),
+  'el propietario lo ve marcado como retirado en su gestión');
+
 reset role;
 select * from finish();
 rollback;
