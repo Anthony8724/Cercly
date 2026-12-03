@@ -476,8 +476,9 @@ end $$;
 
 -- Eliminación de cuentas: las calificaciones son datos personales que se
 -- suprimen en cascada; la traza de moderación pierde el actor. Se amplía la
--- lista cerrada de referencias reconocidas (copia exacta de la definición de
--- 20261120034446_controles_ugc_cercly.sql más dos filas nuevas al final).
+-- lista cerrada de referencias reconocidas: copia exacta de la definición de
+-- 20261202230000_registrar_fk_monetizacion_eliminacion.sql más dos filas nuevas
+-- al final. Toda redefinición futura debe partir de la última vigente.
 create or replace function cercly_account_private.es_referencia_identidad_plataforma(p_constraint oid)
 returns boolean language sql stable security definer set search_path='' as $$
  select exists (
@@ -506,6 +507,10 @@ returns boolean language sql stable security definer set search_path='' as $$
     ('cercly_ugc_privado','denuncias','denuncias_responsable_id_fkey','responsable_id','n'),
     ('cercly_ugc_privado','retirados','retirados_responsable_id_fkey','responsable_id','n'),
     ('cercly_ugc_privado','revisiones','revisiones_revisor_id_fkey','revisor_id','n'),
+    ('cercly_difusion_privado','preferencias','preferencias_usuario_fkey','usuario','c'),
+    ('cercly_difusion_privado','instalaciones','instalaciones_usuario_fkey','usuario','c'),
+    ('cercly_difusion_privado','entregas','entregas_usuario_fkey','usuario','c'),
+    ('cercly_comercial_privado','play_usb_piloto','play_usb_piloto_tester_fkey','tester','c'),
     ('cercly_calificaciones_privado','calificaciones','calificaciones_usuario_id_fkey','usuario_id','c'),
     ('cercly_calificaciones_privado','moderacion','moderacion_actor_id_fkey','actor_id','n')
   ) known(schema_name,table_name,constraint_name,column_name,delete_action)

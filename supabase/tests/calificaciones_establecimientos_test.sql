@@ -69,6 +69,17 @@ select is(
   0, 'toda función SECURITY DEFINER fija search_path vacío');
 select ok(not cercly_account_private.tiene_dependencias('00000000-0000-0000-0000-000000000000'),
   'las FK nuevas no fuerzan revisión global de eliminación');
+-- Guarda contra redefiniciones de la lista que pierdan filas de otras ramas.
+select is(
+  (select string_agg(n.nspname || '.' || t.relname || '.' || c.conname, ', ')
+   from pg_constraint c
+   join pg_class t on t.oid = c.conrelid
+   join pg_namespace n on n.oid = t.relnamespace
+   where c.contype = 'f' and c.confrelid = 'auth.users'::regclass
+     and n.nspname like 'cercly\_%'
+     and not cercly_account_private.es_referencia_identidad_plataforma(c.oid)
+     and not cercly_account_private.es_referencia_fcm_cascada(c.oid)),
+  null, 'toda FK privada hacia auth.users está reconocida por la eliminación de cuentas');
 
 -- Anónimo -------------------------------------------------------------------
 set local role anon;
