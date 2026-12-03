@@ -3,9 +3,37 @@
 -- Uso: podman exec -i <contenedor> psql -X -h 127.0.0.1 -U supabase_admin \
 --        -d postgres -v n=50000 < scripts/sql_local_pg/rendimiento_busqueda_local.sql
 \set ON_ERROR_STOP 1
+-- Parámetros (psql -v):
+--   n        fichas sintéticas (50000)
+--   vocab    términos usados del vocabulario: 32 (extremo) o 150 (realista)
+--   k        términos por descripción: 3 (extremo) o 2 (realista)
+--   lat0, lon0, paso  rejilla de 541 × 501 puntos: por defecto todo Ecuador
+--            continental (-4.5, -80.5, 0.01); realista: Tulcán (0.78, -77.75, 0.0001)
+-- Cada término aparece en ≈ k / vocab de las fichas: 9,4 % (3/32) o 1,3 % (2/150).
+-- scripts/sql_local_pg/rendimiento_busqueda_local.sh fija ambos perfiles.
 \if :{?n}
 \else
   \set n 50000
+\endif
+\if :{?vocab}
+\else
+  \set vocab 32
+\endif
+\if :{?k}
+\else
+  \set k 3
+\endif
+\if :{?lat0}
+\else
+  \set lat0 -4.5
+\endif
+\if :{?lon0}
+\else
+  \set lon0 -80.5
+\endif
+\if :{?paso}
+\else
+  \set paso 0.01
 \endif
 begin;
 set local session_replication_role = replica;  -- carga masiva sin triggers de negocio
@@ -14,20 +42,38 @@ insert into auth.users(id, email) values ('cf000000-0000-0000-0000-000000000001'
 insert into public.usuarios(id, nombre) values ('cf000000-0000-0000-0000-000000000001', 'Rendimiento sintético')
   on conflict (id) do nothing;
 
--- Fichas sintéticas repartidas por Ecuador continental, con vocabulario variado.
+-- Fichas sintéticas en una rejilla, con vocabulario controlado.
 create temp table vocab(i int, palabra text);
 insert into vocab select row_number() over (), w from unnest(array[
   'hamburguesas','pizza','salchipapas','encebollado','hornado','chifa','almuerzos','cafe',
   'pan','helados','celulares','computadoras','reparacion','ropa','zapatos','farmacia',
   'medicinas','barberia','peluqueria','ferreteria','pintura','veterinaria','hotel','taxi',
-  'papeleria','copias','juguetes','gimnasio','licores','frutas','verduras','carnes']) w;
+  'papeleria','copias','juguetes','gimnasio','licores','frutas','verduras','carnes',
+  'arroz','pollo','mariscos','ceviche','empanadas','tortillas','jugos','batidos',
+  'postres','pasteles','cerveza','vinos','abarrotes','viveres','lacteos','quesos',
+  'embutidos','huevos','bebidas','golosinas','gas','hielo','camisetas','pantalones',
+  'vestidos','uniformes','calzado','bolsos','joyeria','relojes','gafas','optica',
+  'cosmeticos','perfumes','maquillaje','manicure','spa','masajes','tatuajes',
+  'fotografia','imprenta','libros','cuadernos','mochilas','muebles','colchones',
+  'electrodomesticos','televisores','refrigeradoras','lavadoras','iluminacion',
+  'electricidad','plomeria','cerrajeria','vidrios','aluminio','madera','cemento',
+  'herramientas','tornillos','llantas','lubricantes','repuestos','mecanica','motos',
+  'bicicletas','gasolina','parqueadero','alquiler','mudanzas','encomiendas','envios',
+  'internet','impresoras','tintas','software','accesorios','cargadores','audifonos',
+  'parlantes','camaras','alarmas','limpieza','lavanderia','costura','sastreria',
+  'zapateria','floreria','plantas','semillas','abonos','balanceado','mascotas',
+  'acuario','odontologia','laboratorio','consultorio','pediatria','fisioterapia',
+  'psicologia','abogados','notaria','contabilidad','seguros','cooperativa','turismo',
+  'hostal','artesanias','cortinas','alfombras','colchas','lanas','telas','botones',
+  'regalos','piñatas','disfraces','instrumentos','musica']) w;
 insert into public.establecimientos(id, propietario_id, categoria_id, nombre, descripcion, direccion,
   latitud, longitud, estado, publicable)
-select gen_random_uuid(), 'cf000000-0000-0000-0000-000000000001', s.categoria_id,
+select md5('cercly-rend-' || g)::uuid, 'cf000000-0000-0000-0000-000000000001', s.categoria_id,
   'Negocio sintético ' || g,
-  (select string_agg(v.palabra, ' ') from vocab v where v.i in (1 + g % 32, 1 + (g * 7) % 32, 1 + (g * 13) % 32))
+  (select string_agg(v.palabra, ' ') from vocab v
+    where v.i in (select 1 + (g * m) % :vocab from unnest((array[1, 7, 13])[1:(:k)]) m))
     || ' atención de calidad en el barrio',
-  'Dirección sintética', -4.5 + (g % 541) * 0.01, -80.5 + ((g * 31) % 501) * 0.01, 'aprobado', true
+  'Dirección sintética', :lat0 + (g % 541) * :paso, :lon0 + ((g * 31) % 501) * :paso, 'aprobado', true
 from generate_series(1, :n) g
 join lateral (select id, categoria_id from public.subcategorias where activa
   order by id offset (g % 57) limit 1) s on true;
@@ -41,10 +87,24 @@ from public.establecimientos e where e.propietario_id = 'cf000000-0000-0000-0000
   and abs(hashtext(e.id::text)) % 10 = 0;
 set local session_replication_role = origin;
 analyze public.establecimientos; analyze public.promociones; analyze public.establecimiento_categorias;
+-- La carga masiva deja las entradas nuevas en la lista de pendientes de los GIN
+-- (fastupdate) hasta el próximo vacuum, y cada búsqueda la recorre entera. Se
+-- vuelca para medir el estado estable de una tabla mantenida por autovacuum.
+select gin_clean_pending_list(i::regclass) from unnest(array['public.establecimientos_busqueda_fts_idx',
+  'public.establecimientos_busqueda_trgm_idx', 'public.promociones_busqueda_fts_idx']) i;
 
-select format('Volumen: %s fichas publicables, %s promociones vigentes',
+select format('Volumen: %s fichas publicables (%s OSM de Tulcán), %s promociones vigentes; vocabulario %s, %s términos por ficha',
   (select count(*) from public.establecimientos where estado = 'aprobado' and publicable),
-  (select count(*) from public.promociones where activa and now() between fecha_inicio and fecha_fin)) as condiciones;
+  (select count(*) from public.establecimientos where estado = 'aprobado' and publicable and fuente = 'osm'),
+  (select count(*) from public.promociones where activa and now() between fecha_inicio and fecha_fin),
+  :vocab, :k) as condiciones;
+-- Fracción de fichas publicables cuyo texto coincide con cada término medido.
+select t as termino, round(100.0 * count(e.id) / (select count(*) from public.establecimientos
+    where estado = 'aprobado' and publicable), 2) as porcentaje_fichas
+from unnest(array['hamburguesas', 'pizza', 'peluqueria', 'barberia', 'celulares']) t
+left join public.establecimientos e on e.estado = 'aprobado' and e.publicable
+  and cercly_busqueda.documento(e.nombre::text, e.descripcion::text) @@ to_tsquery('cercly_busqueda.es', t || ':*')
+group by t order by t;
 
 create function pg_temp.medir(p_sql text, p_veces int default 7) returns table(mediana_ms numeric, filas bigint)
 language plpgsql as $$
