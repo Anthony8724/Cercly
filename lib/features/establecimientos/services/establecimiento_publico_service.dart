@@ -2,6 +2,7 @@ import 'dart:math' as math;
 
 import 'package:supabase_flutter/supabase_flutter.dart';
 
+import '../../../config/calificaciones_options.dart';
 import '../models/establecimiento_publico_model.dart';
 import '../models/turno_horario.dart';
 import 'estado_horario_service.dart';
@@ -49,7 +50,12 @@ class EstablecimientoPublicoService
     this._cargarDetallesPublicos,
     this._cargarHorariosPublicos,
     this._estadoHorarioService = const EstadoHorarioService(),
+    this.incluirCalificaciones = CalificacionesOptions.habilitadas,
   }) : _supabase = supabase ?? Supabase.instance.client;
+
+  /// Embebe el resumen de calificaciones en la misma consulta (sin N+1).
+  /// Apagado mientras el backend no tenga `resumen_calificaciones`.
+  final bool incluirCalificaciones;
 
   static const String bucketEstablecimientos = 'establecimientos-imagenes';
   static const String bucketPromociones = 'promociones-imagenes';
@@ -100,6 +106,20 @@ class EstablecimientoPublicoService
     )
   ''';
 
+  /// Recurso embebido 1:1 (la clave primaria del resumen es la FK al
+  /// establecimiento). Solo columnas con grant de lectura para clientes.
+  static const String columnasCalificaciones =
+      ',resumen_calificaciones(total,promedio)';
+
+  /// Columnas públicas, con o sin el resumen de calificaciones.
+  static String columnasPublicas({required bool incluirCalificaciones}) =>
+      incluirCalificaciones
+      ? '$_columnasPublicas$columnasCalificaciones'
+      : _columnasPublicas;
+
+  String get _columnas =>
+      columnasPublicas(incluirCalificaciones: incluirCalificaciones);
+
   @override
   Future<List<EstablecimientoPublicoModel>> listar({
     String? categoriaId,
@@ -136,7 +156,7 @@ class EstablecimientoPublicoService
 
     var consulta = _supabase
         .from('establecimientos')
-        .select(_columnasPublicas)
+        .select(_columnas)
         .eq('estado', 'aprobado')
         .eq('publicable', true);
 
@@ -311,7 +331,7 @@ class EstablecimientoPublicoService
         ? List<Map<String, dynamic>>.from(
             await _supabase
                 .from('establecimientos')
-                .select(_columnasPublicas)
+                .select(_columnas)
                 .inFilter('id', ids)
                 .eq('estado', 'aprobado')
                 .eq('publicable', true),
@@ -427,7 +447,7 @@ class EstablecimientoPublicoService
 
     final respuesta = await _supabase
         .from('establecimientos')
-        .select(_columnasPublicas)
+        .select(_columnas)
         .eq('id', id)
         .eq('estado', 'aprobado')
         .eq('publicable', true)

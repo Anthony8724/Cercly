@@ -4,8 +4,10 @@ import 'package:flutter/material.dart';
 import 'package:flutter_map/flutter_map.dart';
 import 'package:latlong2/latlong.dart';
 
+import '../../../config/calificaciones_options.dart';
 import '../../../sky/sky_theme.dart';
 
+import '../../calificaciones/widgets/resumen_calificacion_view.dart';
 import '../../establecimientos/models/establecimiento_publico_model.dart';
 import '../controllers/explorar_controller.dart';
 import '../models/ubicacion_usuario.dart';
@@ -201,6 +203,13 @@ class MapaEstablecimientosScreen extends StatelessWidget {
                             fontWeight: FontWeight.w600,
                           ),
                         ),
+                        // Resumen ya embebido en el listado: sin peticiones.
+                        if (CalificacionesOptions.habilitadas) ...[
+                          const SizedBox(height: 6),
+                          ResumenCalificacionView(
+                            resumen: establecimiento.calificacion,
+                          ),
+                        ],
                         if (establecimiento.distanciaFormateada.isNotEmpty) ...[
                           const SizedBox(height: 7),
                           Row(

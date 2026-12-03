@@ -1,6 +1,8 @@
 import 'package:flutter/material.dart';
 
+import '../../../config/calificaciones_options.dart';
 import '../../../sky/sky_theme.dart';
+import '../../calificaciones/widgets/resumen_calificacion_view.dart';
 import '../../establecimientos/models/establecimiento_publico_model.dart';
 
 /// Ficha compacta compartida por resultados y recomendaciones.
@@ -8,10 +10,14 @@ class TarjetaEstablecimientoPublico extends StatelessWidget {
   const TarjetaEstablecimientoPublico({
     required this.establecimiento,
     required this.onTap,
+    this.mostrarCalificacion = CalificacionesOptions.habilitadas,
     super.key,
   });
   final EstablecimientoPublicoModel establecimiento;
   final VoidCallback onTap;
+
+  /// Muestra el resumen ya embebido en el modelo; la tarjeta no consulta nada.
+  final bool mostrarCalificacion;
 
   @override
   Widget build(BuildContext context) {
@@ -26,6 +32,9 @@ class TarjetaEstablecimientoPublico extends StatelessWidget {
         establecimiento.nombre,
         if (category.isNotEmpty) category,
         if (distance.isNotEmpty) distance,
+        if (mostrarCalificacion)
+          establecimiento.calificacion?.etiquetaAccesible ??
+              'Sin calificaciones',
         if (establecimiento.tienePromociones) 'Promoción activa',
       ].join(', '),
       child: Material(
@@ -97,6 +106,7 @@ class TarjetaEstablecimientoPublico extends StatelessWidget {
                         ],
                       ),
                       if (distance.isNotEmpty ||
+                          mostrarCalificacion ||
                           establecimiento.tienePromociones) ...[
                         const SizedBox(height: 7),
                         Wrap(
@@ -104,6 +114,11 @@ class TarjetaEstablecimientoPublico extends StatelessWidget {
                           runSpacing: 5,
                           crossAxisAlignment: WrapCrossAlignment.center,
                           children: [
+                            if (mostrarCalificacion)
+                              ResumenCalificacionView(
+                                resumen: establecimiento.calificacion,
+                                compacto: true,
+                              ),
                             if (distance.isNotEmpty)
                               Row(
                                 key: const Key('distancia-establecimiento'),

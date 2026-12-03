@@ -9,7 +9,11 @@ import '../../../sky/sky_theme.dart';
 
 import 'package:supabase_flutter/supabase_flutter.dart';
 
+import '../../../config/calificaciones_options.dart';
 import '../../auth/screens/login_screen.dart';
+import '../../calificaciones/controllers/calificacion_controller.dart';
+import '../../calificaciones/services/calificacion_service.dart';
+import '../../calificaciones/widgets/calificar_establecimiento_card.dart';
 import '../../establecimientos/models/establecimiento_publico_model.dart';
 import '../../establecimientos/models/turno_horario.dart';
 import '../../establecimientos/services/estado_horario_service.dart';
@@ -44,6 +48,9 @@ class DetalleEstablecimientoScreen extends StatefulWidget {
     this.estaAutenticado,
     this.crearPantallaAcceso,
     this.crearPantallaReclamo,
+    this.mostrarCalificaciones = CalificacionesOptions.habilitadas,
+    this.calificacionRepository,
+    this.usuarioActualId,
     super.key,
   });
 
@@ -60,6 +67,12 @@ class DetalleEstablecimientoScreen extends StatefulWidget {
   final CrearPantallaAcceso? crearPantallaAcceso;
   final CrearPantallaReclamo? crearPantallaReclamo;
 
+  /// Sección de calificaciones (flag `CERCLY_CALIFICACIONES`, apagado por
+  /// defecto). Con el flag apagado la pantalla no hace ninguna petición nueva.
+  final bool mostrarCalificaciones;
+  final CalificacionRepository? calificacionRepository;
+  final String? Function()? usuarioActualId;
+
   @override
   State<DetalleEstablecimientoScreen> createState() =>
       _DetalleEstablecimientoScreenState();
@@ -74,13 +87,39 @@ class _DetalleEstablecimientoScreenState
   bool _cargandoHorario = true;
   bool _abriendoRuta = false;
   final _promocionInicial = GlobalKey();
+  CalificacionController? _calificaciones;
 
   EstablecimientoPublicoModel get establecimiento => widget.establecimiento;
+
+  bool _estaAutenticado() =>
+      widget.estaAutenticado?.call() ??
+      Supabase.instance.client.auth.currentUser != null;
+
+  bool get _esPropietario {
+    final propietario = establecimiento.propietarioId;
+    if (propietario == null || !_estaAutenticado()) return false;
+    final usuario =
+        widget.usuarioActualId?.call() ??
+        Supabase.instance.client.auth.currentUser?.id;
+    return usuario == propietario;
+  }
 
   @override
   void initState() {
     super.initState();
     _cargarEstadoHorario();
+    if (widget.mostrarCalificaciones) {
+      _calificaciones =
+          CalificacionController(
+              establecimientoId: establecimiento.id,
+              repositorio:
+                  widget.calificacionRepository ?? CalificacionService(),
+              estaAutenticado: _estaAutenticado,
+              resumenInicial: establecimiento.calificacion,
+            )
+            ..addListener(_mostrarConfirmacionCalificacion)
+            ..cargarPropia();
+    }
     if (widget.promocionInicialId != null) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         final destino = _promocionInicial.currentContext;
@@ -265,6 +304,35 @@ class _DetalleEstablecimientoScreenState
           content: Text('No encontramos una aplicación de mapas disponible.'),
         ),
       );
+    }
+  }
+
+  @override
+  void dispose() {
+    _calificaciones
+      ?..removeListener(_mostrarConfirmacionCalificacion)
+      ..dispose();
+    super.dispose();
+  }
+
+  void _mostrarConfirmacionCalificacion() {
+    final mensaje = _calificaciones?.tomarConfirmacion();
+    if (mensaje == null || !mounted) return;
+    ScaffoldMessenger.maybeOf(context)
+      ?..hideCurrentSnackBar()
+      ..showSnackBar(SnackBar(content: Text(mensaje)));
+  }
+
+  Future<void> _iniciarSesionParaCalificar() async {
+    final inicioExitoso = await Navigator.of(context).push<bool>(
+      MaterialPageRoute<bool>(
+        builder: (_) =>
+            widget.crearPantallaAcceso?.call() ??
+            const LoginScreen(devolverResultado: true),
+      ),
+    );
+    if (inicioExitoso == true && mounted) {
+      await _calificaciones?.cargarPropia();
     }
   }
 
@@ -463,6 +531,14 @@ class _DetalleEstablecimientoScreenState
                           ),
                       ],
                     ),
+                    if (_calificaciones case final calificaciones?) ...[
+                      const SizedBox(height: 16),
+                      CalificarEstablecimientoCard(
+                        controller: calificaciones,
+                        esPropietario: _esPropietario,
+                        alIniciarSesion: _iniciarSesionParaCalificar,
+                      ),
+                    ],
                     const SizedBox(height: 22),
                     Text(
                       'Información',
