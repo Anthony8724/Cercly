@@ -8,14 +8,14 @@ Registro persistente de progreso. Rama `feature/ratings-smart-search`, creada de
 | Bloque | Estado | Evidencia |
 |---|---|---|
 | 0. Auditoría | Completado | Este documento |
-| 1. Backend de calificaciones | Completado (local, PG16 y PG17) | Migración `20261203090000`, 80/80 pgTAP en supabase/postgres 17.11, concurrencia 40 y 60 sesiones |
+| 1. Backend de calificaciones | Completado (local, PG16 y PG17) | Migración `20261203090000`, 84/84 pgTAP en supabase/postgres 17.11 (moderar exige sesión reciente de administrador), concurrencia 40 y 60 sesiones |
 | 2. Frontend de calificaciones | Completado en local; falta PostgREST real y dispositivo | Flag `CERCLY_CALIFICACIONES` (apagado), resumen embebido, detalle con estrellas, degradación segura; 48 pruebas Flutter nuevas |
 | 3. Productos y servicios | Completado (local, PG17) | Migración `20261203150000`, 79/79 pgTAP (incluye denuncia → revisión → retiro de punta a punta) + 9 casos en la suite del buscador (122/122), harness oficial en verde; panel detrás del flag `CERCLY_OFERTAS` (apagado), 38 pruebas Flutter nuevas |
 | 4. Motor de búsqueda | Completado (local, PG17) | Migración `20261203120000`, 113/113 pgTAP, harness oficial en verde, rendimiento realista y extremo en `docs/BUSQUEDA_V2.md` |
 | 5. Interfaz del buscador | Completado en local; falta PostgREST real y dispositivo | Flag `CERCLY_BUSQUEDA_V2` (apagado), vuelta automática al buscador anterior, 30 pruebas Flutter nuevas |
-| 6. Paneles y moderación | Backend listo (RPC admin y propietario); UI pendiente | |
-| 7. Calidad y seguridad | Parcial | SQL local; sin Flutter ni dispositivo |
-| 8. Despliegue | Pendiente | Nada aplicado en Staging ni Producción. Partir de las 51 migraciones de Producción |
+| 6. Paneles y moderación | Completado en local; falta PostgREST real y dispositivo | Tarjeta de estadísticas del propietario y listado/moderación del administrador detrás de `CERCLY_CALIFICACIONES`; 20 pruebas Flutter nuevas |
+| 7. Calidad y seguridad | Completado en local | Harness 49 ejecuciones en verde, PG17 1168/75 (75 = `develop`), concurrencia sin errores, Flutter 681/28/0. Sin dispositivo ni PostgREST real (ver «no probado») |
+| 8. Despliegue | Paquete de Staging preparado, **sin ejecutar** | [`DESPLIEGUE_BLOQUE8_STAGING.md`](DESPLIEGUE_BLOQUE8_STAGING.md): plan 51 + 3 de lista cerrada, reversión probada, comprobaciones de solo lectura. Espera autorización |
 | 9. Versión | Pendiente | 1.1.0, versionCode ≥ 31 (confirmar en Console) |
 
 ## Bloque 0. Diagnóstico del estado real (03/12/2026)
@@ -417,6 +417,118 @@ Diseño, ponderaciones, pruebas y mediciones: [`BUSQUEDA_V2.md`](BUSQUEDA_V2.md)
   631); analyze limpio.
 - **Pendiente:** verificación contra PostgREST real y prueba en dispositivo.
 
+## Corrección de seguridad del Bloque 1 (03/12/2026)
+
+- `admin_moderar_calificacion` exige ahora `es_administrador()` **y**
+  `cercly_account_private.sesion_reciente(u)`, con el mismo 42501 «Administrador con
+  sesión reciente requerido» que `ugc_revisar_denuncia`. Se editó la migración
+  `20261203090000` porque no está desplegada en ningún entorno.
+- `admin_calificaciones_establecimiento` **no cambia**: `ugc_denuncias_admin` y
+  `ugc_contexto_denuncia` solo exigen sesión y administrador, sin sesión reciente.
+- Pruebas nuevas (84/84):
+  - con una sesión de administrador de hace una hora, moderar falla con 42501 y el
+    resumen no cambia;
+  - el listado sigue funcionando con esa sesión;
+  - con la sesión renovada, la exclusión funciona.
+
+## Bloque 6. Paneles y moderación (03/12/2026, local)
+
+- **Propietario.** La pestaña Estadísticas muestra `EstadisticasCalificacionesCard`,
+  detrás de `CERCLY_CALIFICACIONES`, con datos de
+  `estadisticas_calificaciones_establecimiento`:
+  - promedio y total («★ 4,6 · 28 calificaciones»);
+  - la distribución real de 5 a 1 estrellas;
+  - las calificaciones de los últimos 30 días;
+  - «Sin calificaciones» si el total es 0.
+  - Sin identidades ni acciones. Si la RPC falta (PGRST202/42883), marca la
+    disponibilidad de la sesión y la tarjeta desaparece. Un error de red ofrece
+    «Reintentar».
+- **Administración.** En la ficha del panel existente («Ver detalles»), un botón
+  «Calificaciones» abre `CalificacionesAdminScreen`, alimentada por
+  `admin_calificaciones_establecimiento`. No crea un sistema paralelo.
+  - Cada calificación muestra:
+    - las estrellas;
+    - las fechas de creación y edición;
+    - «Cuenta reciente»;
+    - «Altas del autor en 24 h»;
+    - si está «Excluida».
+  - Excluir o restaurar pasa por un diálogo con motivo obligatorio de 10 a 500
+    caracteres, validado también en el servicio y en el servidor.
+  - Con una sesión antigua aparece un mensaje claro: «Por seguridad, moderar exige
+    haber iniciado sesión hace menos de 5 minutos. Cierra sesión y vuelve a entrar.»
+  - No existe ninguna opción para cambiar estrellas: el servicio nunca envía
+    `p_estrellas`.
+- **Servicio y controladores.**
+  - `CalificacionesGestionRepository` (en `CalificacionService`) traduce los errores:
+    - 42501 con «reciente» → `requiereSesionReciente`;
+    - otro 42501 → sin permiso;
+    - P0002 → ya tiene ese estado o no existe;
+    - 22023 → motivo.
+  - Controladores: `EstadisticasCalificacionesController` y
+    `CalificacionesAdminController`.
+- **Pruebas:**
+  - `test/features/calificaciones/calificaciones_gestion_test.dart` (17);
+  - el flag en el panel del propietario (1);
+  - el acceso desde la ficha del administrador, con y sin flag (2).
+
+## Bloque 7. Calidad y seguridad (03/12/2026, local)
+
+Comparado con `develop` = `c743df5`. Evidencias en el scratchpad de la sesión
+(`ev/harness_b7`, `ev/pg17_b7`, `ev/concurrencia_b7.out`, `ev/b6_test.log`,
+`ev/prod51_mas3`).
+
+**Harness oficial:**
+- salida 0, «Todas las suites SQL aprobaron», 49 ejecuciones de suite;
+- calificaciones 84/84, buscador 122/122, ofertas 79/79;
+- supresión con los Bloques 1, 3 y 4: 24/24, 42/42 y 15/15.
+
+**`suites_supabase_pg17.sh`** (`supabase_admin`):
+
+| Árbol | Migraciones | ok / not_ok | Suites PASS / FAIL |
+|---|---|---|---|
+| `c743df5` | 56 | 883 / 75 | 23 / 15 |
+| Rama | 59 | 1168 / 75 | 26 / 15 |
+
+El diff de `resumen.tsv` solo añade las 3 suites nuevas.
+
+**Cadena 51 de Producción + 3:**
+- las suites nuevas y las de supresión pasan;
+- solo fallan las suites de difusión, de la puerta de licencia Play y de validación
+  de proximidad, porque sus objetos no están en Producción.
+
+**Concurrencia** (contenedor PG17 ya migrado), 0 errores:
+- misma persona ×40 → 1 fila;
+- 40 personas → 40/120, igual al recálculo;
+- mezcla → 27/132, igual al recálculo.
+
+**Flutter:**
+- `flutter analyze` sin incidencias;
+- `flutter test` 681 aprobadas, 28 omitidas, 0 fallos (`c743df5`: 545/28).
+
+**Reversión del lote:** probada en local; ver `DESPLIEGUE_BLOQUE8_STAGING.md`.
+
+### Sección 10: no probado
+
+- **10.1 Calificaciones.** Todos los casos están cubiertos en pgTAP, incluidos
+  decimales (22P02), concurrencia, supresión de cuentas, privacidad y llamadas
+  directas. **No probado:** llamadas reales a través de PostgREST/GoTrue. Flutter se
+  prueba con dobles y con un servidor HTTP local que imita PostgREST.
+- **10.2 Buscador.** Las 24 consultas, los 10 criterios de resultados y la inyección
+  SQL están cubiertos en pgTAP con datos sintéticos. «Errores de conexión» está
+  cubierto en Flutter con dobles.
+  - **No probado:** la relevancia con datos reales de negocios. Solo hay sintéticos y
+    el fixture OSM de Tulcán, que no tiene productos.
+  - **No probado:** la latencia en Staging o Producción. Solo hay mediciones locales.
+- **10.3 Productos y servicios.** Todo cubierto en pgTAP y Flutter. **No probado:** el
+  panel en dispositivo.
+- **10.4 Regresión.**
+  - Probado: `flutter analyze`, `flutter test` (unitarias y de widgets), SQL y RLS.
+  - **No probado:**
+    - las pruebas de integración en `integration_test/`;
+    - la compilación Android (no se generó APK ni AAB en este trabajo);
+    - el emulador;
+    - el dispositivo físico.
+
 ## Compatibilidad de la app 1.0.3 con denuncias de tipo `oferta`
 
 Revisado sobre `c743df5` (`lib/features/ugc/ugc_service.dart` y
@@ -474,6 +586,15 @@ y comprobaciones posteriores. Se aplica primero en Staging y solo con autorizaci
   `supabase migration list`. Sin la RPC, la app vuelve al buscador anterior.
 - [ ] `CERCLY_OFERTAS` solo se enciende en un build cuyo backend ya tenga
   `20261203150000` verificado con `supabase migration list`.
+- [ ] Desplegar en Staging **solo** `20261203090000`, `20261203120000` y
+  `20261203150000`, con el plan de lista cerrada
+  (`scripts/sql_local_pg/generar_plan_bloque8.py`). No usar `supabase db push` desde
+  el repositorio: empujaría también las 5 migraciones que no están en Producción.
+- [ ] Si algún día se despliega `20261202230000` (versión anterior al lote), hacerlo
+  con una migración que fusione su lista con la de `20261203090000`. Si no, se pierden
+  las filas de calificaciones de `es_referencia_identidad_plataforma`.
+- [ ] Moderar calificaciones exige sesión de administrador de menos de 5 minutos:
+  avisar a quien administre.
 - [x] Manifiesto del harness actualizado con las migraciones de los Bloques 1, 3 y 4
   (`scripts/test_supabase_security_local.py`).
 
