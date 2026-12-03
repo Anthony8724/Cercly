@@ -11,7 +11,7 @@ Registro persistente de progreso. Rama `feature/ratings-smart-search`, creada de
 | 1. Backend de calificaciones | Completado (local, PG16 y PG17) | Migración `20261203090000`, 80/80 pgTAP en supabase/postgres 17.11, concurrencia 40 y 60 sesiones |
 | 2. Frontend de calificaciones | Pendiente | Requiere Flutter SDK para analizar y probar |
 | 3. Productos y servicios | Pendiente | |
-| 4. Motor de búsqueda | Completado (local, PG17) | Migración `20261203120000`, 112/112 pgTAP, regresión sin cambios, rendimiento en `docs/BUSQUEDA_V2.md` |
+| 4. Motor de búsqueda | Completado (local, PG17) | Migración `20261203120000`, 113/113 pgTAP, rendimiento realista y extremo en `docs/BUSQUEDA_V2.md` |
 | 5. Interfaz del buscador | Pendiente | |
 | 6. Paneles y moderación | Backend listo (RPC admin y propietario); UI pendiente | |
 | 7. Calidad y seguridad | Parcial | SQL local; sin Flutter ni dispositivo |
@@ -216,18 +216,15 @@ Diseño, ponderaciones, pruebas y mediciones: [`BUSQUEDA_V2.md`](BUSQUEDA_V2.md)
 - Corrige el defecto de búsqueda sin ubicación: el listado sin texto se pagina en el
   servidor.
 - Validación en supabase/postgres 17.11 con Podman sin red, con las suites ejecutadas
-  como `supabase_admin`:
-  - 46 migraciones;
-  - suite nueva 112/112;
-  - total 829 ok / 75 not_ok, 19 PASS / 14 FAIL;
-  - las 32 suites existentes dan una salida TAP idéntica a la regresión del Bloque 1
-    (717/75). Los fallos son los ya conocidos de `develop`.
-- Rendimiento con 50 000 fichas sintéticas, como `anon` (medianas):
-  - 115–120 ms con texto;
-  - 210 ms con un error ortográfico;
-  - 4–6 ms en el listado sin texto;
-  - 4,6 s el RPC antiguo con 5 km.
-- No aplicado en Staging ni en Producción. Las extensiones requieren autorización.
+  como `supabase_admin`: suite nueva 113/113, también con el fixture OSM cargado.
+  Las 32 suites existentes no cambian. La regresión completa se repite tras el
+  rebase.
+- Rendimiento (medianas, como `anon`; detalle en `BUSQUEDA_V2.md`):
+  - realista (OSM de Tulcán + 20 000 sintéticas, 1,3 % por término): de 4 a 57 ms;
+  - extremo (50 000, 9 % por término): de 4 a 415 ms. «cortarme el pelo» supera los
+    300 ms; hay una optimización propuesta, no implementada.
+  - El RPC antiguo tarda 4,6–5,0 s.
+- No aplicado en Staging ni en Producción. Las extensiones no están autorizadas por ahora.
 - Sin datos de negocios reales: el diccionario solo contiene términos genéricos y las
   pruebas usan `@cercly.test`.
 
@@ -235,9 +232,34 @@ Diseño, ponderaciones, pruebas y mediciones: [`BUSQUEDA_V2.md`](BUSQUEDA_V2.md)
 
 - Confirmar en Console el último versionCode usado (≥ 30 según los AAB locales) y la versión de esta entrega.
 - Verificar con `supabase migration list` qué migraciones tiene cada entorno.
-- Instalar `pg_trgm`/`unaccent` en el esquema `extensions` de Staging y Producción
-  requiere autorización (Bloque 4).
+- `pg_trgm`/`unaccent`: **no autorizado por ahora** (decisión del 03/12). Van en el
+  paquete del Bloque 8 y se aplican primero solo en Staging.
 - Ejecutar `flutter analyze`/`flutter test` en una máquina con Flutter 3.47.3 cuando
   haya cambios Dart.
 - Actualizar la declaración de seguridad de datos de Play: las calificaciones son
   contenido generado por usuarios vinculado a la cuenta.
+
+## Checklist del Bloque 8 (acumulado)
+
+Requisitos del paquete según la sección 9: contenido de las migraciones, orden,
+tablas y permisos afectados, riesgos, resultados de pruebas, respaldo, recuperación
+y comprobaciones posteriores. Se aplica primero en Staging y solo con autorización.
+
+- [ ] Partir de las 51 migraciones de Producción y del árbol de `develop` ya fusionado
+  con el PR #46.
+- [ ] Extensiones `pg_trgm` y `unaccent` en el esquema `extensions`. Entran con
+  `20261203120000`. Requieren autorización y van primero solo en Staging.
+- [ ] **Verificación de solo lectura de los esquemas expuestos**, en Staging y en
+  Producción. La API de datos debe exponer únicamente `public` y `graphql_public`.
+  `cercly_busqueda.candidatos` es `SECURITY DEFINER` y ejecutable por `anon`: solo es
+  seguro si `cercly_busqueda` no está expuesto.
+  - Ver *Settings → API → Exposed schemas* en el panel, o la configuración
+    `db_schema` / `api.schemas`, sin modificarla.
+  - Comprobar también, solo con SELECT, que `cercly_busqueda` no aparece en
+    `pgrst.db_schemas`:
+    `select rolname, rolconfig from pg_roles where rolname = 'authenticator';`
+  - Si aparece cualquier esquema adicional, **no desplegar** y avisar al titular.
+- [ ] Medir en Staging el bloqueo de la creación de los índices GIN (sin
+  `CONCURRENTLY`, dentro de la transacción de la migración).
+- [ ] Manifiesto del harness actualizado con las migraciones de los Bloques 1 y 4.
+

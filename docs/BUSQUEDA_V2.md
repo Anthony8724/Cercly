@@ -6,8 +6,8 @@ Motor de búsqueda de establecimientos: migración
 `scripts/sql_local_pg/rendimiento_busqueda_local.sql`.
 
 Estado: **solo local** (supabase/postgres 17.11 en Podman, sin red). No se ha aplicado
-en Staging ni en Producción. Instalar `pg_trgm` y `unaccent` en esos entornos requiere
-autorización del titular.
+en Staging ni en Producción. Instalar `pg_trgm` y `unaccent` no está autorizado por
+ahora: va en el paquete del Bloque 8, primero solo en Staging.
 
 ## Contrato
 
@@ -47,8 +47,9 @@ p_categoria_id, p_subcategoria_ids, p_solo_promociones, p_limite = 20, p_desplaz
 - La exclusión de retiros y bloqueos reproduce la regla de
   `cercly_ugc_privado.visible_fila('establecimiento', …)` como antijoin: la función
   cuesta unos 80 µs por fila (medido: 197 ms para 2400 filas) y puede haber miles de
-  candidatos. La suite comprueba que ambas reglas coinciden para `anon`, para quien
-  bloquea y para el responsable retirado. Las promociones sí pasan por
+  candidatos. Se usa tanto en la búsqueda con texto como en el listado sin texto.
+  La suite comprueba que ambas reglas coinciden para `anon`, para quien bloquea y
+  para el responsable retirado. Las promociones sí pasan por
   `visible_fila('promocion', …)`, porque son pocas.
 - No se indexa nada privado: nombre, descripción, taxonomía y promociones vigentes ya
   son públicos.
@@ -118,7 +119,7 @@ distancia y luego id.
 
 ## Pruebas
 
-`busqueda_establecimientos_v2_test.sql`: 112 comprobaciones con datos sintéticos
+`busqueda_establecimientos_v2_test.sql`: 113 comprobaciones con datos sintéticos
 (`@cercly.test`, nombres inventados). Cubren:
 
 - consultas obligatorias, incluidas las variantes de mayúsculas, tildes y errores;
@@ -135,46 +136,77 @@ distancia y luego id.
 
 ## Rendimiento medido (local)
 
-Condiciones: supabase/postgres 17.11.0.002 en Podman (`--network none`), AMD Ryzen 5
-5500 (12 hilos), 15 GiB de RAM, `shared_buffers` 128 MB, `work_mem` 4 MB, JIT
-activado. Los datos se cargaron con `rendimiento_busqueda_local.sql` (n = 50 000) y se
-revierten al terminar:
+**Condiciones comunes:**
+- supabase/postgres 17.11.0.002 en Podman (`--network none`);
+- AMD Ryzen 5 5500 (12 hilos), 15 GiB de RAM;
+- `shared_buffers` 128 MB, `work_mem` 4 MB, JIT activado;
+- esquema completo de esta rama y fixture público OSM de Tulcán cargado como en el
+  harness: 254 fichas publicables reales del lote OSM.
 
-- 50 000 fichas sintéticas repartidas por Ecuador continental;
-- unas 5 060 promociones vigentes;
-- descripciones de 3 palabras sobre un vocabulario de 32.
+**Método:** `scripts/sql_local_pg/rendimiento_busqueda_local.sh` añade fichas
+sintéticas (ids deterministas, nombres «Negocio sintético N») y las revierte al
+terminar. Después de cargarlas:
+- ejecuta `ANALYZE`;
+- vuelca la lista de pendientes de los GIN, el estado que deja autovacuum;
+- ejecuta cada consulta 7 veces como `anon` y toma la mediana.
 
-Cada consulta se ejecutó 7 veces como `anon` y se tomó la mediana, sin
-red ni la sobrecarga de PostgREST. Es una medición, no una estimación, pero **no**
-representa la latencia percibida en el teléfono.
+No incluye red ni PostgREST, así que **no** es la latencia que percibe el teléfono.
+Son mediciones, no estimaciones.
 
-| Consulta (página de 20) | Mediana (ms) | Filas |
+| Perfil | Fichas | Dónde | Coincidencia por término |
+|---|---|---|---|
+| Realista | 20 254 (254 OSM + 20 000 sintéticas), 2 001 promociones vigentes | Tulcán, unos 6 × 6 km | 1,32–1,34 % (barbería, celulares, peluquería, pizza); 0,66 % (hamburguesas). Vocabulario de 150 términos, 2 por ficha |
+| Extremo | 50 254 (254 OSM + 50 000 sintéticas), 5 007 promociones vigentes | Todo Ecuador continental | 9,33 % (3,11 % hamburguesas). Vocabulario de 32 términos, 3 por ficha |
+
+| Consulta (página de 20) | Realista (ms) | Extremo (ms) |
 |---|---|---|
-| v2 «hamburguesas» con ubicación | 121,4 | 20 |
-| v2 «hamburguesas» sin ubicación | 115,1 | 20 |
-| v2 «Hamburgesa» (error ortográfico) | 209,5 | 20 |
-| v2 «cortarme el pelo» | 408,8 | 20 |
-| v2 «pizza barata» (categorías amplias) | 260,6 | 20 |
-| v2 «xyzzyqq» (sin resultados) | 11,8 | 0 |
-| v2 «hamburguesas», página 5 | 116,7 | 20 |
-| v2 listado sin texto, con ubicación y 5 km | 4,0 | 11 |
-| v2 listado sin texto ni ubicación | 5,5 | 20 |
-| `buscar_establecimientos_cercanos` «hamburguesa», 5 km | 4 587,0 | 0 |
-| `sugerencias_busqueda` «hamb» | 4,0 | 2 |
+| v2 «hamburguesas» con ubicación (Tulcán) | 31,4 | 114,3 |
+| v2 «hamburguesas» sin ubicación | 31,3 | 109,5 |
+| v2 «Hamburgesa» (error ortográfico) | 39,1 | 195,7 |
+| v2 «cortarme el pelo» | 57,2 | **414,6** |
+| v2 «pizza barata» (categorías amplias) | 36,0 | 249,3 |
+| v2 «xyzzyqq» (sin resultados) | 10,8 | 11,1 |
+| v2 «hamburguesas», página 5 | 26,5 | 114,5 |
+| v2 listado sin texto, con ubicación y 5 km | 27,9 | 4,0 |
+| v2 listado sin texto ni ubicación | 3,8 | 3,7 |
+| `buscar_establecimientos_cercanos` «hamburguesa», 5 km | 4 966,5 | 4 591,6 |
+| `sugerencias_busqueda` «hamb» | 4,0 | 3,9 |
 
-- Los planes de las consultas internas usan `establecimientos_busqueda_fts_idx`,
-  `establecimientos_busqueda_trgm_idx` y `promociones_busqueda_fts_idx` (Bitmap
-  Index Scan).
-- El volumen sintético es extremo: con 3 palabras de 32, cerca del 9 % de las fichas
-  coincide con cada término. Por eso el coste está dominado por puntuar todos los
-  candidatos. Con datos reales, más dispersos, el número de candidatos debería ser
-  menor, pero esto **no se ha medido**.
-- Evolución durante el desarrollo, mismas condiciones:
-  - primera versión: 470 ms («hamburguesas»), 4,5 s y 9,6 s (listados sin texto);
-  - con el listado paginado por índice: 4–5 ms;
-  - con el antijoin en lugar de `visible_fila()` por candidato: 115–120 ms.
+- Las consultas internas usan los tres índices GIN parciales (Bitmap Index Scan) en
+  ambos perfiles.
+- Con el perfil realista, todas las consultas quedan por debajo del objetivo de
+  300 ms de la sección 5.8. Con el extremo, «cortarme el pelo» lo supera.
+  - Causa: la frase se amplía a «barberías» y «peluquerías». Con 9 % de coincidencia
+    por término, son unos 9 000 candidatos y cada uno recalcula `to_tsvector` del
+    nombre y la descripción para la cobertura.
+  - Propuestas, **no implementadas**:
+    1. Columnas `tsvector` generadas y almacenadas para nombre y descripción, para no
+       recalcularlas. Añade columnas a `establecimientos` y requiere revisar los
+       clientes que hagan `select *`.
+    2. Un tope de candidatos (por ejemplo, los 1 000 mejores por `ts_rank` del
+       índice) antes de la puntuación completa. El total de resultados pasaría a
+       ser aproximado.
+- Hallazgos que cambiaron el diseño durante la medición:
+  - **Planes genéricos.** Tras 5 llamadas en la misma sesión, PL/pgSQL reutilizaba
+    un plan genérico del RPC: «hamburguesas» pasaba de 35 a 560 ms. Ambas funciones
+    fijan `plan_cache_mode = force_custom_plan`, y la suite lo comprueba.
+  - **`visible_fila()` por fila** (unos 80 µs cada una): el listado con 5 km
+    tardaba 1,8 s en Tulcán. Ahora usa el mismo antijoin que la búsqueda con texto.
+  - **Lista de pendientes de los GIN** tras cargas masivas: la búsqueda aproximada
+    tardaba entre 20 y 220 ms según la ejecución. En Producción depende de
+    autovacuum (ver riesgos).
+- Primera versión, perfil extremo, como referencia: 470 ms («hamburguesas»), 4,5 s y
+  9,6 s (listados sin texto).
 
 ## Riesgos y pendientes
+
+- **Esquemas expuestos.** `cercly_busqueda.candidatos` es `SECURITY DEFINER` y
+  ejecutable por `anon`. Solo es seguro si la API expone únicamente `public` y
+  `graphql_public`. Está en el checklist del Bloque 8 (verificación de solo lectura en
+  Staging y Producción).
+- **Lista de pendientes de los GIN.** Tras una importación masiva (por ejemplo, un
+  lote OSM), las búsquedas pueden ir lentas hasta que pase autovacuum. Después de
+  importar, ejecutar `select gin_clean_pending_list(...)` o `vacuum` sobre las tablas.
 
 - Requiere instalar `pg_trgm` y `unaccent` en el esquema `extensions` de cada entorno
   (autorización del titular).
@@ -183,5 +215,7 @@ representa la latencia percibida en el teléfono.
   breve. Hay que medirlo en el ensayo del Bloque 8.
 - La regla de visibilidad duplicada (antijoin) debe actualizarse si cambia
   `visible_fila()`. La prueba de equivalencia de la suite detecta esa divergencia.
+- La puesta en Staging no está autorizada todavía (decisión del 03/12). Va en el
+  paquete del Bloque 8, primero solo en Staging.
 - Revisar el diccionario con negocios reales del piloto. No se han añadido productos
   de negocios reales.
