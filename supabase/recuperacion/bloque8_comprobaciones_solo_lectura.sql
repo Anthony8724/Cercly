@@ -24,11 +24,10 @@ select count(*) as migraciones,
 -- despues: migraciones = 54, ultima = 20261203150000, lote_bloque8 = 3, fuera_de_produccion = 0
 -- Cualquier otro resultado: NO desplegar (o no dar por bueno) y avisar al titular.
 
-\echo '== 2. Esquemas expuestos por la API de datos (deben ser solo public y graphql_public)'
+\echo '== 2. Esquemas expuestos (INFORMATIVO; decide la prueba HTTP bloque8_esquemas_expuestos_http.sh)'
 select rolname, rolconfig from pg_roles where rolname = 'authenticator';
--- Comparar además con Settings -> API -> Exposed schemas en el panel, sin modificarlo.
--- Si aparece cercly_busqueda, cercly_calificaciones_privado, cercly_ofertas_privado o
--- cualquier esquema que no sea public/graphql_public: NO desplegar.
+-- Solo dato informativo: en Supabase la lista real la fija la configuración de la
+-- API. La prueba decisiva es la HTTP (PGRST106 con Content-Profile: cercly_busqueda).
 
 \echo '== 3. Extensiones'
 select e.extname, n.nspname as esquema, e.extversion
