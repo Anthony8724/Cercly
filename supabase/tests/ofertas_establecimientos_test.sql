@@ -19,7 +19,7 @@ insert into auth.users(id, email, raw_user_meta_data) values
  ('0f100000-0000-0000-0000-000000000004', 'ofe-visitante@cercly.test', '{}'),
  ('0f100000-0000-0000-0000-000000000005', 'ofe-admin@cercly.test', '{}'),
  ('0f100000-0000-0000-0000-000000000006', 'ofe-sin-normas@cercly.test', '{}');
-insert into auth.sessions(id, user_id) select id, id from auth.users where email like 'ofe-%@cercly.test';
+insert into auth.sessions(id, user_id, created_at) select id, id, now() from auth.users where email like 'ofe-%@cercly.test';
 insert into public.usuarios(id, nombre) select id, 'Persona ' || right(id::text, 1) from auth.users
  where email like 'ofe-%@cercly.test' on conflict (id) do nothing;
 update public.usuarios set rol = 'administrador' where id = '0f100000-0000-0000-0000-000000000005';

@@ -12,7 +12,7 @@ insert into auth.users(id, email, raw_user_meta_data, created_at) values
  ('ca100000-0000-0000-0000-000000000004', 'cal-admin@cercly.test',  '{}', now() - interval '90 days'),
  ('ca100000-0000-0000-0000-000000000005', 'cal-member@cercly.test', '{}', now() - interval '90 days'),
  ('ca100000-0000-0000-0000-000000000006', 'cal-bulk@cercly.test',   '{}', now());
-insert into auth.sessions(id, user_id) select id, id from auth.users where email like 'cal-%@cercly.test';
+insert into auth.sessions(id, user_id, created_at) select id, id, now() from auth.users where email like 'cal-%@cercly.test';
 insert into public.usuarios(id, nombre)
 select id, 'Persona ' || right(id::text, 1) from auth.users
 where email like 'cal-%@cercly.test'
@@ -122,7 +122,7 @@ set local role authenticated;
 select pg_temp.como('ca100000-0000-0000-0000-000000000003');
 select throws_ok($$select public.calificar_establecimiento('ca200000-0000-0000-0000-000000000001', 3)$$, '28000', null, 'rechaza sesión revocada aunque el JWT conserve el sub');
 reset role;
-insert into auth.sessions(id, user_id) values ('ca100000-0000-0000-0000-000000000003', 'ca100000-0000-0000-0000-000000000003');
+insert into auth.sessions(id, user_id, created_at) values ('ca100000-0000-0000-0000-000000000003', 'ca100000-0000-0000-0000-000000000003', now());
 set local role authenticated;
 
 -- Segunda persona: promedio real.

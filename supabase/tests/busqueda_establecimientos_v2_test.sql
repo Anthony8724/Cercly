@@ -16,7 +16,7 @@ insert into auth.users(id, email, raw_user_meta_data) values
  ('bb100000-0000-0000-0000-000000000001', 'bus-owner@cercly.test', '{}'),
  ('bb100000-0000-0000-0000-000000000002', 'bus-user@cercly.test', '{}'),
  ('bb100000-0000-0000-0000-000000000003', 'bus-bloqueado@cercly.test', '{}');
-insert into auth.sessions(id, user_id) select id, id from auth.users where email like 'bus-%@cercly.test';
+insert into auth.sessions(id, user_id, created_at) select id, id, now() from auth.users where email like 'bus-%@cercly.test';
 insert into public.usuarios(id, nombre) select id, 'Persona búsqueda' from auth.users
  where email like 'bus-%@cercly.test' on conflict (id) do nothing;
 insert into cercly_ugc_privado.bloqueos(usuario_id, bloqueado_id, referencia)
