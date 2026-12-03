@@ -183,7 +183,10 @@ def main():
         play_licencia = ROOT / 'supabase/migrations/20261126122041_monetizacion_play_puerta_licencia.sql'
         play_usb = ROOT / 'supabase/migrations/20261128085703_billing_usb_qa_conciliacion_acotada.sql'
         actualizacion = ROOT / 'supabase/migrations/20261128145952_cercly_actualizacion_103.sql'
-        posteriores = forward + [ugc, estadisticas_admin] + comerciales + [play, panel, patrocinio, metricas, difusion, proximidad, play_licencia, play_usb, actualizacion]
+        # Registra en la lista cerrada de identidad las FK de difusión y Billing
+        # USB: se aplica después de las migraciones que crean esas FK.
+        supresion_fk = ROOT / 'supabase/migrations/20261202230000_registrar_fk_monetizacion_eliminacion.sql'
+        posteriores = forward + [ugc, estadisticas_admin] + comerciales + [play, panel, patrocinio, metricas, difusion, proximidad, play_licencia, play_usb, actualizacion, supresion_fk]
         if any(not p.is_file() for p in pending + posteriores):
             raise RuntimeError('Falta una migración revisada del manifiesto')
         if any(p.name > pending_names[-1] and p not in posteriores for p in migrations):
@@ -459,6 +462,16 @@ select jsonb_build_object(
                 raise RuntimeError('Proximidad modificó datos preexistentes fuera de rollback')
             sql(play_licencia.stem, play_licencia.read_text())
             sql(play_usb.stem, play_usb.read_text())
+            sql(supresion_fk.stem, supresion_fk.read_text())
+            if before_suites != sql('data-after-identity-fk-registration', integrity_query):
+                raise RuntimeError('El registro de FK de identidad modificó datos de Auth/public')
+            # Con el esquema completo, la supresión de cuentas debe seguir sin
+            # pasar a revisión por FK sin registrar (motivo de 20261202230000).
+            for nombre in ('account_deletion_test', 'fcm_account_deletion_test', 'rutas_account_deletion_test'):
+                path = ROOT / 'supabase/tests' / f'{nombre}.sql'
+                sql(f'{nombre}-esquema-completo', path.read_text(), tap=True, user='supabase_admin')
+            if before_suites != sql('data-after-identity-deletion-tests', integrity_query):
+                raise RuntimeError('Las suites de supresión modificaron datos fuera de rollback')
             path = ROOT / 'supabase/tests/monetizacion_play_puerta_licencia_test.sql'
             sql(path.stem, path.read_text(), tap=True, user='supabase_admin')
             if before_suites != sql('data-after-play-license-tests', integrity_query):
