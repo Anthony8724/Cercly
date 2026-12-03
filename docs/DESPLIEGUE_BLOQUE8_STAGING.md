@@ -667,6 +667,28 @@ anotado en `PENDIENTES.md` (B) del 28/11:
 
 **Fase 2b** (autorización aparte): los apartados 2 y 9.
 
+### 10.8 Ejecución autorizada el 03/12: detenida antes de conectar
+
+Ejecutor: `scripts/sql_local_pg/bloque8_fase2_staging.py CARPETA_FASE1 CARPETA_ENSAYO`.
+- Antes de aplicar, compara con la fase 1 el historial, el volumen, las extensiones y
+  los objetos.
+- Tras 2a compara con el ensayo y comprueba los objetos del lote 1.0.3.
+- Solo si todo coincide, sigue con 2b, las comprobaciones del apartado 9, la prueba HTTP
+  y los `vacuum (analyze)`.
+- Termina con las mediciones en solo lectura como `anon`.
+- Ante cualquier diferencia o error, se detiene sin reintentar.
+
+Probado de punta a punta en local, con una base limpia de 41 y la prueba HTTP simulada.
+
+**Resultado (12:47 UTC):** guardas correctas (no es Producción; los refs coinciden) y
+huellas de los planes iguales a las del ensayo (`ac8c9e81…` y `1220742e…`). El primer
+intento de conexión falló al **resolver por DNS el nombre del pooler**:
+- el host es el mismo que funcionó en la fase 1;
+- el DNS general del equipo funciona.
+
+**No se abrió sesión, no se aplicó nada y no se reintentó.** Staging sigue en 41.
+Registro: `~/RespaldosPrivados/Cercly/STAGING/20261203T124731Z-bloque8-fase2/`.
+
 ## Autorizaciones que se piden
 
 1. **Fase 1, autorizada y ejecutada el 03/12:** pasos 1 a 4 del apartado 7. Resultado:
