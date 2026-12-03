@@ -10,9 +10,9 @@ Registro persistente de progreso. Rama `feature/ratings-smart-search`, creada de
 | 0. Auditoría | Completado | Este documento |
 | 1. Backend de calificaciones | Completado (local, PG16 y PG17) | Migración `20261203090000`, 80/80 pgTAP en supabase/postgres 17.11, concurrencia 40 y 60 sesiones |
 | 2. Frontend de calificaciones | Completado en local; falta PostgREST real y dispositivo | Flag `CERCLY_CALIFICACIONES` (apagado), resumen embebido, detalle con estrellas, degradación segura; 48 pruebas Flutter nuevas |
-| 3. Productos y servicios | Completado (local, PG17) | Migración `20261203150000`, 69/69 pgTAP + 9 casos en la suite del buscador (122/122), harness oficial en verde; panel detrás del flag `CERCLY_OFERTAS` (apagado), 38 pruebas Flutter nuevas |
+| 3. Productos y servicios | Completado (local, PG17) | Migración `20261203150000`, 79/79 pgTAP (incluye denuncia → revisión → retiro de punta a punta) + 9 casos en la suite del buscador (122/122), harness oficial en verde; panel detrás del flag `CERCLY_OFERTAS` (apagado), 38 pruebas Flutter nuevas |
 | 4. Motor de búsqueda | Completado (local, PG17) | Migración `20261203120000`, 113/113 pgTAP, harness oficial en verde, rendimiento realista y extremo en `docs/BUSQUEDA_V2.md` |
-| 5. Interfaz del buscador | Pendiente | |
+| 5. Interfaz del buscador | Completado en local; falta PostgREST real y dispositivo | Flag `CERCLY_BUSQUEDA_V2` (apagado), vuelta automática al buscador anterior, 30 pruebas Flutter nuevas |
 | 6. Paneles y moderación | Backend listo (RPC admin y propietario); UI pendiente | |
 | 7. Calidad y seguridad | Parcial | SQL local; sin Flutter ni dispositivo |
 | 8. Despliegue | Pendiente | Nada aplicado en Staging ni Producción. Partir de las 51 migraciones de Producción |
@@ -379,6 +379,60 @@ Diseño, ponderaciones, pruebas y mediciones: [`BUSQUEDA_V2.md`](BUSQUEDA_V2.md)
 - **Pendiente:** verificación contra PostgREST real (Staging, con autorización) y
   prueba en dispositivo.
 
+## Bloque 5. Interfaz del buscador (03/12/2026, local)
+
+- **Flag `CERCLY_BUSQUEDA_V2`**, apagado por defecto. Con el flag apagado, Explorar
+  hace exactamente las mismas consultas que antes (lo comprueban las pruebas
+  existentes y una nueva que verifica que no se llama a v2 ni a sugerencias).
+- **Dónde actúa:** solo cuando hay texto. Sin texto, el listado, los filtros, el
+  mapa y la paginación siguen por el camino anterior.
+- **`ExplorarController`:** conserva el debounce (450 ms), el control de
+  respuestas obsoletas por versión y la paginación (20 por página, hasta el
+  desplazamiento 1000 que admite el servidor). Envía categoría, subcategoría,
+  «solo promociones» y, solo con ubicación válida, coordenadas y radio.
+- **Detalles sin N+1:** la RPC devuelve orden, distancia, calificación y
+  coincidencia; las fichas se completan con la misma consulta por lote que usa la
+  búsqueda cercana (refactor `_detallesPorIds`, sin cambio de comportamiento).
+- **Vuelta al buscador anterior:** si `buscar_establecimientos_v2` o
+  `sugerencias_busqueda` responden PGRST202 o 42883, la misma consulta se repite
+  con el buscador anterior y v2 queda desactivado el resto de la sesión (aviso
+  solo en debug). Un error de red sí se muestra («Reintentar»), sin cambiar de
+  buscador.
+- **Sugerencias:** espera propia de 250 ms, desde 2 caracteres, con control de
+  respuestas obsoletas. Al tocar una, el campo se rellena y se busca al instante.
+  Un fallo de sugerencias no afecta a la búsqueda.
+- **Resultado:**
+  - nombre;
+  - «★ 4,5 · 450 m» solo con datos reales: la calificación únicamente con
+    `CERCLY_CALIFICACIONES` encendido y la distancia únicamente con ubicación
+    válida (el servicio la descarta si no se envió ubicación);
+  - «Coincidencia: …» con el texto del servidor solo para descripción, producto o
+    servicio, palabra clave y promoción. La taxonomía se muestra como «Coincide
+    por categoría: …» o «Categoría relacionada: …», para no afirmar que vende
+    algo. La coincidencia por nombre no añade línea.
+- **Estados:** carga (indicador lineal al refrescar con resultados visibles), sin
+  resultados, error de red y botón de limpiar (ya existentes, se conservan).
+- **Pruebas:** 30 nuevas (modelo, servicio con parámetros y mapeo, controlador,
+  tarjeta y pantalla). Flutter: 661 aprobadas, 28 omitidas, 0 fallos (antes
+  631); analyze limpio.
+- **Pendiente:** verificación contra PostgREST real y prueba en dispositivo.
+
+## Compatibilidad de la app 1.0.3 con denuncias de tipo `oferta`
+
+Revisado sobre `c743df5` (`lib/features/ugc/ugc_service.dart` y
+`ugc_screen.dart`, sin cambios en esta rama):
+
+- **No falla.** La app trata `tipo` como texto: la lista muestra
+  «oferta · motivo · estado». `ugc_contexto_denuncia` devuelve el nombre del
+  negocio, `titulo` (nombre del producto) y `texto` (su descripción), que la
+  pantalla ya pinta. No hay `ruta`, así que no intenta firmar imágenes. Las
+  acciones (iniciar revisión, retirar, desestimar) son genéricas y funcionan.
+- **Se ve peor:** la etiqueta es la palabra cruda «oferta», sin decir si es
+  producto, servicio o palabra clave (`oferta_tipo` no se muestra), y no hay
+  enlace a la ficha. Es el mismo estilo crudo que «fotografia» o «promocion».
+- La app 1.0.3 no puede crear denuncias de tipo `oferta`: no tiene esa opción.
+- No se ha cambiado el comportamiento del servidor para compensarlo.
+
 ## Checklist del Bloque 8 (acumulado)
 
 Requisitos del paquete según la sección 9: contenido de las migraciones, orden,
@@ -412,6 +466,12 @@ y comprobaciones posteriores. Se aplica primero en Staging y solo con autorizaci
 - [ ] `20261203150000` va después de `20261203120000` (usa `cercly_busqueda` y
   redefine `candidatos`). Tras aplicarla con datos: `vacuum (analyze)
   public.ofertas_establecimiento;`.
+- [ ] Administrar denuncias solo desde la versión nueva: la 1.0.3 muestra las de
+  tipo `oferta` sin fallar, pero con la etiqueta cruda «oferta» y sin indicar si
+  es producto, servicio o palabra clave (ver «Compatibilidad de la app 1.0.3»).
+- [ ] `CERCLY_BUSQUEDA_V2` solo se enciende en un build cuyo backend ya tenga
+  `20261203120000` (y `20261203150000` para productos) verificado con
+  `supabase migration list`. Sin la RPC, la app vuelve al buscador anterior.
 - [ ] `CERCLY_OFERTAS` solo se enciende en un build cuyo backend ya tenga
   `20261203150000` verificado con `supabase migration list`.
 - [x] Manifiesto del harness actualizado con las migraciones de los Bloques 1, 3 y 4
