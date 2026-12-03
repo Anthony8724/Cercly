@@ -5,12 +5,14 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 
 import '../../../config/actualizacion_103.dart';
+import '../../../config/ofertas_options.dart';
 import '../../../sky/sky_theme.dart';
 import '../../../shared/solicitud_comercial.dart';
 import '../../auth/screens/account_mode_selector.dart';
 import '../../establecimientos/models/establecimiento_model.dart';
 import '../../establecimientos/screens/mis_negocios_screen.dart';
 import '../../establecimientos/screens/panel_establecimiento_screen.dart';
+import '../../ofertas/screens/ofertas_establecimiento_screen.dart';
 import '../../promociones/models/promocion_model.dart';
 import '../../promociones/screens/promociones_establecimiento_screen.dart';
 import '../../promociones/widgets/patrocinios_propietario.dart';
@@ -24,16 +26,21 @@ part 'panel_propietario_secciones.dart';
 class PanelPropietarioScreen extends StatefulWidget {
   const PanelPropietarioScreen({
     required PanelPropietarioRepository this.repository,
+    this.mostrarOfertas = OfertasOptions.habilitadas,
     super.key,
   }) : usuarioId = null;
 
   const PanelPropietarioScreen.autenticado({
     required String this.usuarioId,
+    this.mostrarOfertas = OfertasOptions.habilitadas,
     super.key,
   }) : repository = null;
 
   final PanelPropietarioRepository? repository;
   final String? usuarioId;
+
+  /// Productos, servicios y palabras clave (flag CERCLY_OFERTAS, apagado).
+  final bool mostrarOfertas;
 
   @override
   State<PanelPropietarioScreen> createState() => _PanelPropietarioScreenState();
@@ -470,6 +477,26 @@ class _PanelPropietarioScreenState extends State<PanelPropietarioScreen>
             ),
           ],
         ),
+        if (widget.mostrarOfertas)
+          _Tarjeta(
+            icono: Icons.sell_outlined,
+            titulo: 'Productos y servicios',
+            children: [
+              const Text(
+                'Registra lo que ofreces para que te encuentren en el buscador.',
+              ),
+              OutlinedButton(
+                key: const Key('gestionar-ofertas'),
+                onPressed: () => _abrir(
+                  OfertasEstablecimientoScreen(
+                    establecimientoId: negocio.id,
+                    nombreEstablecimiento: negocio.nombre,
+                  ),
+                ),
+                child: const Text('Gestionar productos y servicios'),
+              ),
+            ],
+          ),
         _Tarjeta(
           icono: Icons.insights_outlined,
           titulo: 'Estadísticas',
