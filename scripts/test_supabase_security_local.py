@@ -189,7 +189,8 @@ def main():
         # Calificaciones (Bloque 1) y buscador v2 (Bloque 4): al final de la cadena.
         calificaciones = ROOT / 'supabase/migrations/20261203090000_calificaciones_establecimientos.sql'
         busqueda = ROOT / 'supabase/migrations/20261203120000_busqueda_establecimientos_v2.sql'
-        posteriores = forward + [ugc, estadisticas_admin] + comerciales + [play, panel, patrocinio, metricas, difusion, proximidad, play_licencia, play_usb, actualizacion, supresion_fk, calificaciones, busqueda]
+        ofertas = ROOT / 'supabase/migrations/20261203150000_ofertas_establecimientos.sql'
+        posteriores = forward + [ugc, estadisticas_admin] + comerciales + [play, panel, patrocinio, metricas, difusion, proximidad, play_licencia, play_usb, actualizacion, supresion_fk, calificaciones, busqueda, ofertas]
         if any(not p.is_file() for p in pending + posteriores):
             raise RuntimeError('Falta una migración revisada del manifiesto')
         if any(p.name > pending_names[-1] and p not in posteriores for p in migrations):
@@ -209,7 +210,7 @@ begin
   for t in select schemaname,tablename from pg_tables
     where schemaname in ('public','auth')
       -- Nuevas tablas vacías añadidas por la migración no son datos preexistentes.
-      and tablename not in ('preferencias_usuario','preferencias_usuario_categorias','correcciones_aplicadas','auditoria_moderacion_establecimientos','push_preferences','fcm_installations','promotion_push_reservations','promociones_destacadas','auditoria_pagos_destacadas','resumen_calificaciones')
+      and tablename not in ('preferencias_usuario','preferencias_usuario_categorias','correcciones_aplicadas','auditoria_moderacion_establecimientos','push_preferences','fcm_installations','promotion_push_reservations','promociones_destacadas','auditoria_pagos_destacadas','resumen_calificaciones','ofertas_establecimiento')
     order by schemaname,tablename
   loop
     execute format('select md5(coalesce(string_agg(row_data, chr(10) order by row_data), '''')) from (select to_jsonb(x)::text row_data from %I.%I x) s', t.schemaname,t.tablename) into h;
@@ -396,7 +397,7 @@ select jsonb_build_object(
 """
         audits_before_suites = sql('audits-before-suites', audit_integrity_query)
         for path in sorted((ROOT / 'supabase/tests').glob('*test.sql')):
-            if path.name in ('ugc_play_test.sql', 'admin_estadisticas_alpha_test.sql', 'monetizacion_planes_test.sql', 'monetizacion_patrocinios_test.sql', 'monetizacion_metricas_test.sql', 'monetizacion_difusion_test.sql', 'proximidad_validacion_entrega_test.sql', 'monetizacion_play_puerta_licencia_test.sql', 'calificaciones_establecimientos_test.sql', 'busqueda_establecimientos_v2_test.sql'):
+            if path.name in ('ugc_play_test.sql', 'admin_estadisticas_alpha_test.sql', 'monetizacion_planes_test.sql', 'monetizacion_patrocinios_test.sql', 'monetizacion_metricas_test.sql', 'monetizacion_difusion_test.sql', 'proximidad_validacion_entrega_test.sql', 'monetizacion_play_puerta_licencia_test.sql', 'calificaciones_establecimientos_test.sql', 'busqueda_establecimientos_v2_test.sql', 'ofertas_establecimientos_test.sql'):
                 continue  # Se ejecutan tras sus respectivas migraciones.
             if args.restored_verification and path.name not in (
                     'auth_access_test.sql', 'security_access_test.sql',
@@ -503,14 +504,21 @@ select jsonb_build_object(
             sql(busqueda.stem, busqueda.read_text())
             if antes_bloques != sql('data-after-search-migration', integrity_query):
                 raise RuntimeError('El buscador v2 modificó datos preexistentes de Auth/public')
-            path = ROOT / 'supabase/tests/busqueda_establecimientos_v2_test.sql'
-            sql(path.stem, path.read_text(), tap=True, user='supabase_admin')
-            # Con calificaciones y buscador, la supresión de cuentas sigue completa.
+            # Bloque 3: redefine el generador del buscador; su suite incluye los
+            # casos de productos y servicios, por eso va después de la migración.
+            sql(ofertas.stem, ofertas.read_text())
+            if antes_bloques != sql('data-after-offers-migration', integrity_query):
+                raise RuntimeError('Productos y servicios modificó datos preexistentes de Auth/public')
+            for nombre in ('busqueda_establecimientos_v2_test', 'ofertas_establecimientos_test', 'ugc_play_test'):
+                path = ROOT / 'supabase/tests' / f'{nombre}.sql'
+                sql(f'{nombre}-con-bloques-1-3-4' if nombre == 'ugc_play_test' else path.stem,
+                    path.read_text(), tap=True, user='supabase_admin')
+            # Con calificaciones, buscador y ofertas, la supresión de cuentas sigue completa.
             for nombre in ('account_deletion_test', 'fcm_account_deletion_test', 'rutas_account_deletion_test'):
                 path = ROOT / 'supabase/tests' / f'{nombre}.sql'
-                sql(f'{nombre}-con-bloques-1-y-4', path.read_text(), tap=True, user='supabase_admin')
-            if antes_bloques != sql('data-after-ratings-search-tests', integrity_query):
-                raise RuntimeError('Calificaciones o buscador modificaron datos fuera de rollback')
+                sql(f'{nombre}-con-bloques-1-3-4', path.read_text(), tap=True, user='supabase_admin')
+            if antes_bloques != sql('data-after-blocks-tests', integrity_query):
+                raise RuntimeError('Los Bloques 1, 3 o 4 modificaron datos fuera de rollback')
         print('Todas las suites SQL aprobaron.', flush=True)
     finally:
         if args.restored_verification and 'source_before' in locals() and source_before:
