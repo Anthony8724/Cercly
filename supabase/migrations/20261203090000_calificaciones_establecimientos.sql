@@ -16,6 +16,8 @@
 --   en la lista cerrada de referencias de identidad para no forzar revisión.
 -- * La moderación administrativa no cambia estrellas: excluye o restaura una
 --   calificación con motivo obligatorio y deja traza sin datos de identidad.
+--   Exige administrador con sesión reciente, como ugc_revisar_denuncia. El
+--   listado administrativo solo exige administrador, como ugc_denuncias_admin.
 
 begin;
 
@@ -425,8 +427,10 @@ declare
   v_actor uuid := cercly_ugc_privado.exigir_sesion();
   v_establecimiento uuid;
 begin
-  if not public.es_administrador() then
-    raise exception using errcode = '42501', message = 'Acción reservada a administración.';
+  -- Mismo requisito que ugc_revisar_denuncia: una decisión de moderación exige
+  -- administrador con sesión iniciada hace menos de 5 minutos.
+  if not public.es_administrador() or not cercly_account_private.sesion_reciente(v_actor) then
+    raise exception using errcode = '42501', message = 'Administrador con sesión reciente requerido';
   end if;
   if p_accion not in ('excluir', 'restaurar') then
     raise exception using errcode = '22023', message = 'Acción de moderación no válida.';
