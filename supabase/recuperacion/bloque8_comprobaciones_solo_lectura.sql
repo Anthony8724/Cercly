@@ -53,8 +53,9 @@ select to_regnamespace('cercly_calificaciones_privado') is not null as esquema_c
        to_regprocedure('public.guardar_oferta_establecimiento(uuid,text,text,text,boolean,uuid)') is not null as rpc_guardar_oferta;
 
 \echo '== 5. Restricción de tipos de denuncia'
-select pg_get_constraintdef(oid) from pg_constraint
- where conrelid = 'cercly_ugc_privado.denuncias'::regclass and conname = 'denuncias_tipo_check';
+select to_regclass('cercly_ugc_privado.denuncias') is not null as existe_tabla_denuncias,
+       (select pg_get_constraintdef(oid) from pg_constraint
+         where conrelid = to_regclass('cercly_ugc_privado.denuncias') and conname = 'denuncias_tipo_check') as restriccion;
 -- antes:   establecimiento, fotografia, promocion, propietario
 -- despues: los mismos más oferta
 
