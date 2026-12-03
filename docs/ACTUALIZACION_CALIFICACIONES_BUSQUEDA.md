@@ -11,7 +11,7 @@ Registro persistente de progreso. Rama `feature/ratings-smart-search`, creada de
 | 1. Backend de calificaciones | Completado (local, PG16 y PG17) | Migración `20261203090000`, 80/80 pgTAP en supabase/postgres 17.11, concurrencia 40 y 60 sesiones |
 | 2. Frontend de calificaciones | Pendiente | Requiere Flutter SDK para analizar y probar |
 | 3. Productos y servicios | Pendiente | |
-| 4. Motor de búsqueda | Pendiente | |
+| 4. Motor de búsqueda | Completado (local, PG17) | Migración `20261203120000`, 112/112 pgTAP, regresión sin cambios, rendimiento en `docs/BUSQUEDA_V2.md` |
 | 5. Interfaz del buscador | Pendiente | |
 | 6. Paneles y moderación | Backend listo (RPC admin y propietario); UI pendiente | |
 | 7. Calidad y seguridad | Parcial | SQL local; sin Flutter ni dispositivo |
@@ -202,6 +202,34 @@ Bloque 1 (52) con el bootstrap de esa rama (añade `is_anonymous`, `banned_until
   cuentas en el esquema del repositorio (FK sin registrar). Después de la fusión:
   rebase de esta rama sobre el nuevo `develop`, regresión completa (51 + nuevas) y solo
   entonces Bloque 2. El Bloque 4 (SQL) avanza mientras tanto.
+
+## Bloque 4. Motor de búsqueda (03/12/2026, local)
+
+Diseño, ponderaciones, pruebas y mediciones: [`BUSQUEDA_V2.md`](BUSQUEDA_V2.md).
+
+- RPC nuevo `buscar_establecimientos_v2` (`SECURITY INVOKER`) y `sugerencias_busqueda`.
+  `buscar_establecimientos_cercanos` no cambia.
+- Texto completo en español con `unaccent`, trigramas para errores ortográficos y un
+  diccionario de sinónimos sembrado desde la taxonomía, más términos de Ecuador.
+- La relevancia manda. La distancia y la media bayesiana (m = 3,5, C = 5) solo
+  complementan, con un factor de 1 a 1,25. Los patrocinios no puntúan.
+- Corrige el defecto de búsqueda sin ubicación: el listado sin texto se pagina en el
+  servidor.
+- Validación en supabase/postgres 17.11 con Podman sin red, con las suites ejecutadas
+  como `supabase_admin`:
+  - 46 migraciones;
+  - suite nueva 112/112;
+  - total 829 ok / 75 not_ok, 19 PASS / 14 FAIL;
+  - las 32 suites existentes dan una salida TAP idéntica a la regresión del Bloque 1
+    (717/75). Los fallos son los ya conocidos de `develop`.
+- Rendimiento con 50 000 fichas sintéticas, como `anon` (medianas):
+  - 115–120 ms con texto;
+  - 210 ms con un error ortográfico;
+  - 4–6 ms en el listado sin texto;
+  - 4,6 s el RPC antiguo con 5 km.
+- No aplicado en Staging ni en Producción. Las extensiones requieren autorización.
+- Sin datos de negocios reales: el diccionario solo contiene términos genéricos y las
+  pruebas usan `@cercly.test`.
 
 ## Pendientes y riesgos abiertos
 
