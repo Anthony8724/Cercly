@@ -106,6 +106,13 @@ class ExplorarScreen extends StatelessWidget {
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
+                          // Buscador v2: sugerencias del diccionario y la
+                          // taxonomía (nunca nombres de negocios).
+                          if (controller.busquedaV2Activa &&
+                              controller.sugerencias.isNotEmpty) ...[
+                            _SugerenciasBusqueda(controller: controller),
+                            const SizedBox(height: 10),
+                          ],
                           if (controller.estadoUbicacion !=
                               EstadoUbicacion.disponible) ...[
                             EstadoUbicacionCard(controller: controller),
@@ -172,6 +179,17 @@ class ExplorarScreen extends StatelessWidget {
                             ),
                           const SizedBox(height: 14),
                           _EncabezadoResultados(controller: controller),
+                          if (controller.busquedaV2Activa &&
+                              controller.cargandoResultados &&
+                              controller.establecimientos.isNotEmpty)
+                            const Padding(
+                              padding: EdgeInsets.only(top: 6),
+                              child: LinearProgressIndicator(
+                                key: Key('buscando-resultados'),
+                                semanticsLabel: 'Buscando',
+                                minHeight: 2,
+                              ),
+                            ),
                         ],
                       ),
                     ),
@@ -392,10 +410,32 @@ class _BuscadorEstablecimientosState extends State<_BuscadorEstablecimientos> {
   void initState() {
     super.initState();
     _textoController = TextEditingController(text: widget.controller.busqueda);
+    widget.controller.addListener(_sincronizarTexto);
+  }
+
+  @override
+  void didUpdateWidget(covariant _BuscadorEstablecimientos oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.controller != widget.controller) {
+      oldWidget.controller.removeListener(_sincronizarTexto);
+      widget.controller.addListener(_sincronizarTexto);
+    }
+  }
+
+  /// Refleja en el campo una búsqueda elegida desde una sugerencia. Al
+  /// escribir, el texto ya coincide y no se toca el cursor.
+  void _sincronizarTexto() {
+    final texto = widget.controller.busqueda;
+    if (_textoController.text == texto) return;
+    _textoController.value = TextEditingValue(
+      text: texto,
+      selection: TextSelection.collapsed(offset: texto.length),
+    );
   }
 
   @override
   void dispose() {
+    widget.controller.removeListener(_sincronizarTexto);
     _textoController.dispose();
     super.dispose();
   }
@@ -450,6 +490,44 @@ class _BuscadorEstablecimientosState extends State<_BuscadorEstablecimientos> {
             borderRadius: BorderRadius.circular(17),
             borderSide: BorderSide(color: sky.primary, width: 1.4),
           ),
+        ),
+      ),
+    );
+  }
+}
+
+class _SugerenciasBusqueda extends StatelessWidget {
+  const _SugerenciasBusqueda({required this.controller});
+
+  final ExplorarController controller;
+
+  @override
+  Widget build(BuildContext context) {
+    final sky = SkyPalette.of(context);
+    return Semantics(
+      container: true,
+      label: 'Sugerencias de búsqueda',
+      child: SizedBox(
+        key: const Key('sugerencias-busqueda'),
+        height: 38,
+        child: ListView.separated(
+          scrollDirection: Axis.horizontal,
+          itemCount: controller.sugerencias.length,
+          separatorBuilder: (_, _) => const SizedBox(width: 8),
+          itemBuilder: (context, indice) {
+            final sugerencia = controller.sugerencias[indice];
+            return ActionChip(
+              key: Key('sugerencia-${sugerencia.texto}'),
+              avatar: Icon(
+                Icons.north_west_rounded,
+                size: 16,
+                color: sky.interactive,
+              ),
+              label: Text(sugerencia.texto),
+              tooltip: 'Buscar ${sugerencia.texto}',
+              onPressed: () => controller.aplicarSugerencia(sugerencia),
+            );
+          },
         ),
       ),
     );

@@ -3,12 +3,20 @@ import 'dart:math' as math;
 import 'package:supabase_flutter/supabase_flutter.dart';
 
 import '../../../config/calificaciones_options.dart';
+import '../../busqueda/models/busqueda_models.dart';
+import '../../busqueda/services/busqueda_v2_repository.dart';
 import '../../calificaciones/calificaciones_disponibilidad.dart';
+import '../../calificaciones/models/calificacion_models.dart';
 import '../models/establecimiento_publico_model.dart';
 import '../models/turno_horario.dart';
 import 'estado_horario_service.dart';
 
 typedef EjecutarRpcCercanos = Future<List<Map<String, dynamic>>> Function(
+  Map<String, dynamic> parametros,
+);
+
+typedef EjecutarRpcBusqueda = Future<List<Map<String, dynamic>>> Function(
+  String funcion,
   Map<String, dynamic> parametros,
 );
 
@@ -44,12 +52,13 @@ abstract interface class EstablecimientoCercanoRepository {
 }
 
 class EstablecimientoPublicoService
-    implements EstablecimientoCercanoRepository {
+    implements EstablecimientoCercanoRepository, BusquedaV2Repository {
   EstablecimientoPublicoService({
     SupabaseClient? supabase,
     this._ejecutarRpcCercanos,
     this._cargarDetallesPublicos,
     this._cargarHorariosPublicos,
+    this._ejecutarRpcBusqueda,
     this._estadoHorarioService = const EstadoHorarioService(),
     this.incluirCalificaciones = CalificacionesOptions.habilitadas,
   }) : _supabase = supabase ?? Supabase.instance.client;
@@ -66,6 +75,7 @@ class EstablecimientoPublicoService
   final EjecutarRpcCercanos? _ejecutarRpcCercanos;
   final CargarDetallesPublicos? _cargarDetallesPublicos;
   final CargarHorariosPublicos? _cargarHorariosPublicos;
+  final EjecutarRpcBusqueda? _ejecutarRpcBusqueda;
   final EstadoHorarioService _estadoHorarioService;
 
   static const String _columnasPublicas = '''
@@ -355,7 +365,29 @@ class EstablecimientoPublicoService
     }
 
     final ids = filasRpc.map((fila) => fila['id'] as String).toList();
+    final detallesPorId = await _detallesPorIds(ids);
 
+    return filasRpc
+        .map((filaRpc) {
+          final id = filaRpc['id'] as String;
+          final detalle = detallesPorId[id];
+
+          if (detalle == null) return null;
+
+          return detalle.copiarCon(
+            distanciaMetros: (filaRpc['distancia_metros'] as num).toDouble(),
+            tienePromocionesRpc: filaRpc['tiene_promociones'] as bool? ?? false,
+          );
+        })
+        .whereType<EstablecimientoPublicoModel>()
+        .toList(growable: false);
+  }
+
+  /// Fichas públicas completas (categoría, fotos, promociones, horario) de los
+  /// ids devueltos por una RPC de búsqueda. Dos consultas por página, sin N+1.
+  Future<Map<String, EstablecimientoPublicoModel>> _detallesPorIds(
+    List<String> ids,
+  ) async {
     final filasDetalles = _cargarDetallesPublicos == null
         ? List<Map<String, dynamic>>.from(
             await _consultarFichas(
@@ -378,21 +410,161 @@ class EstablecimientoPublicoService
         estadoHorario: estadosHorario[detalle.id] ?? 'sinHorario',
       );
     }
+    return detallesPorId;
+  }
 
-    return filasRpc
-        .map((filaRpc) {
-          final id = filaRpc['id'] as String;
-          final detalle = detallesPorId[id];
+  // Buscador v2 ----------------------------------------------------------------
 
-          if (detalle == null) return null;
-
-          return detalle.copiarCon(
-            distanciaMetros: (filaRpc['distancia_metros'] as num).toDouble(),
-            tienePromocionesRpc: filaRpc['tiene_promociones'] as bool? ?? false,
-          );
-        })
-        .whereType<EstablecimientoPublicoModel>()
+  @override
+  Future<List<EstablecimientoPublicoModel>> buscarV2({
+    required String texto,
+    double? latitud,
+    double? longitud,
+    int? radioMetros,
+    String? categoriaId,
+    List<String>? subcategoriaIds,
+    bool soloPromociones = false,
+    int limite = 20,
+    int desplazamiento = 0,
+  }) async {
+    final termino = texto.trim();
+    if (termino.isEmpty) return const [];
+    if ((latitud == null) != (longitud == null)) {
+      throw ArgumentError('Latitud y longitud deben indicarse juntas.');
+    }
+    final conUbicacion = latitud != null && longitud != null;
+    if (conUbicacion) _validarCoordenada(latitud: latitud, longitud: longitud);
+    if (limite < 1 || limite > 50) {
+      throw ArgumentError('El límite debe estar entre 1 y 50.');
+    }
+    if (desplazamiento < 0 || desplazamiento > 1000) {
+      throw ArgumentError('El desplazamiento debe estar entre 0 y 1000.');
+    }
+    final categoria = categoriaId?.trim();
+    final subcategorias = subcategoriaIds
+        ?.map((id) => id.trim())
+        .where((id) => id.isNotEmpty)
         .toList(growable: false);
+
+    final filas = await _rpcBusqueda('buscar_establecimientos_v2', {
+      'p_busqueda': termino,
+      'p_latitud': latitud,
+      'p_longitud': longitud,
+      // El radio solo tiene sentido con una ubicación válida.
+      'p_radio_metros': conUbicacion ? radioMetros : null,
+      'p_categoria_id': categoria == null || categoria.isEmpty
+          ? null
+          : categoria,
+      'p_subcategoria_ids': subcategorias == null || subcategorias.isEmpty
+          ? null
+          : subcategorias,
+      'p_solo_promociones': soloPromociones,
+      'p_limite': limite,
+      'p_desplazamiento': desplazamiento,
+    });
+    if (filas.isEmpty) return const [];
+
+    final ids = [
+      for (final fila in filas)
+        if (fila['id'] case final String id) id,
+    ];
+    final detallesPorId = await _detallesPorIds(ids);
+    return [
+      for (final fila in filas)
+        if (detallesPorId[fila['id']] case final detalle?)
+          _conDatosBusqueda(detalle, fila, conUbicacion: conUbicacion),
+    ];
+  }
+
+  EstablecimientoPublicoModel _conDatosBusqueda(
+    EstablecimientoPublicoModel detalle,
+    Map<String, dynamic> fila, {
+    required bool conUbicacion,
+  }) {
+    final distancia = fila['distancia_metros'];
+    final valida =
+        conUbicacion &&
+        distancia is num &&
+        distancia.isFinite &&
+        distancia >= 0;
+    final base = EstablecimientoPublicoModel(
+      id: detalle.id,
+      nombre: detalle.nombre,
+      descripcion: detalle.descripcion,
+      direccion: detalle.direccion,
+      latitud: detalle.latitud,
+      longitud: detalle.longitud,
+      telefonoPublico: detalle.telefonoPublico,
+      zonaHoraria: detalle.zonaHoraria,
+      categoria: detalle.categoria,
+      promociones: detalle.promociones,
+      ciudad: detalle.ciudad,
+      provincia: detalle.provincia,
+      paisCodigo: detalle.paisCodigo,
+      fotoPortadaId: detalle.fotoPortadaId,
+      rutaFotoPortada: detalle.rutaFotoPortada,
+      urlFotoPortada: detalle.urlFotoPortada,
+      // Nunca una distancia sin ubicación válida.
+      distanciaMetros: valida ? distancia.toDouble() : null,
+      tienePromocionesRpc: fila['tiene_promociones'] as bool?,
+      estadoHorario: detalle.estadoHorario,
+      fuente: detalle.fuente,
+      estadoReclamo: detalle.estadoReclamo,
+      tienePropietario: detalle.tienePropietario,
+      propietarioId: detalle.propietarioId,
+      calificacion:
+          ResumenCalificacion.desdeValores(
+            total: fila['calificacion_total'],
+            promedio: fila['calificacion_promedio'],
+          ) ??
+          detalle.calificacion,
+      coincidencia:
+          CoincidenciaBusqueda.desdeRpc(
+            fila['coincidencia_tipo'],
+            fila['coincidencia_texto'],
+          ) ??
+          const CoincidenciaBusqueda(tipo: ''),
+    );
+    return base;
+  }
+
+  @override
+  Future<List<SugerenciaBusqueda>> sugerencias(String prefijo) async {
+    final texto = prefijo.trim();
+    if (texto.length < 2) return const [];
+    final filas = await _rpcBusqueda('sugerencias_busqueda', {
+      'p_prefijo': texto,
+      'p_limite': 6,
+    });
+    return [for (final fila in filas) ?SugerenciaBusqueda.desdeRpc(fila)];
+  }
+
+  Future<List<Map<String, dynamic>>> _rpcBusqueda(
+    String funcion,
+    Map<String, dynamic> parametros,
+  ) async {
+    try {
+      final ejecutar = _ejecutarRpcBusqueda;
+      if (ejecutar != null) return await ejecutar(funcion, parametros);
+      final respuesta = await _supabase.rpc<Object?>(
+        funcion,
+        params: parametros,
+      );
+      if (respuesta is! List) return const [];
+      return [
+        for (final fila in respuesta)
+          if (fila is Map) Map<String, dynamic>.from(fila),
+      ];
+    } on PostgrestException catch (error) {
+      final codigo = CalificacionesDisponibilidad.codigoDe(
+        codigo: error.code,
+        mensaje: error.message,
+      );
+      if (CalificacionesDisponibilidad.codigosSinRpc.contains(codigo)) {
+        throw BusquedaV2NoDisponible(codigo);
+      }
+      rethrow;
+    }
   }
 
   Future<Map<String, String>> _cargarEstadosHorario(List<String> ids) async {

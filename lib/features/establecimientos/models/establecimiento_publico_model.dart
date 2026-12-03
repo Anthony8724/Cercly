@@ -1,3 +1,4 @@
+import '../../busqueda/models/busqueda_models.dart';
 import '../../calificaciones/models/calificacion_models.dart';
 
 class CategoriaPublicaModel {
@@ -106,6 +107,7 @@ class EstablecimientoPublicoModel {
     this.tienePropietario = false,
     this.propietarioId,
     this.calificacion,
+    this.coincidencia,
   });
 
   final String id;
@@ -138,6 +140,9 @@ class EstablecimientoPublicoModel {
   /// están habilitadas. `null` = «Sin calificaciones» o no solicitado.
   final ResumenCalificacion? calificacion;
 
+  /// Solo en resultados del buscador v2: por qué coincide con la búsqueda.
+  final CoincidenciaBusqueda? coincidencia;
+
   bool get esReclamable =>
       fuente == 'osm' && estadoReclamo == 'no_reclamado' && !tienePropietario;
 
@@ -167,6 +172,7 @@ class EstablecimientoPublicoModel {
     bool? tienePromocionesRpc,
     String? estadoHorario,
     ResumenCalificacion? calificacion,
+    CoincidenciaBusqueda? coincidencia,
   }) {
     return EstablecimientoPublicoModel(
       id: id,
@@ -193,6 +199,7 @@ class EstablecimientoPublicoModel {
       tienePropietario: tienePropietario,
       propietarioId: propietarioId,
       calificacion: calificacion ?? this.calificacion,
+      coincidencia: coincidencia ?? this.coincidencia,
     );
   }
 
