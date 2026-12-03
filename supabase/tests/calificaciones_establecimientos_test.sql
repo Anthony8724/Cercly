@@ -173,10 +173,26 @@ select public.calificar_establecimiento('ca200000-0000-0000-0000-000000000001', 
 select pg_temp.como('ca100000-0000-0000-0000-000000000004');
 select is(jsonb_array_length(public.admin_calificaciones_establecimiento('ca200000-0000-0000-0000-000000000001')), 2, 'admin lista calificaciones del negocio');
 select ok(public.admin_calificaciones_establecimiento('ca200000-0000-0000-0000-000000000001')::text !~ '(ca100000|usuario_id|email)', 'listado administrativo sin identidades');
+-- Sesión de administrador antigua: moderar exige sesión reciente, como
+-- ugc_revisar_denuncia; el listado no, como ugc_denuncias_admin.
+reset role;
+update auth.sessions set created_at = now() - interval '1 hour' where id = 'ca100000-0000-0000-0000-000000000004';
+set local role authenticated;
+select pg_temp.como('ca100000-0000-0000-0000-000000000004');
+select throws_ok($$select public.admin_moderar_calificacion((select (e->>'id')::uuid from jsonb_array_elements(public.admin_calificaciones_establecimiento('ca200000-0000-0000-0000-000000000001')) e where e->>'estrellas' = '2'), 'excluir', 'Patrón de votos automatizados detectado')$$,
+  '42501', 'Administrador con sesión reciente requerido', 'una sesión de administrador antigua no puede moderar');
+select is(jsonb_array_length(public.admin_calificaciones_establecimiento('ca200000-0000-0000-0000-000000000001')), 2,
+  'el listado administrativo no exige sesión reciente, como ugc_denuncias_admin');
+select is((select count(*)::int from public.resumen_calificaciones where establecimiento_id = 'ca200000-0000-0000-0000-000000000001' and total = 2), 1,
+  'el intento rechazado no cambia el resumen');
+reset role;
+update auth.sessions set created_at = now() where id = 'ca100000-0000-0000-0000-000000000004';
+set local role authenticated;
+select pg_temp.como('ca100000-0000-0000-0000-000000000004');
 select throws_ok($$select public.admin_moderar_calificacion((select (e->>'id')::uuid from jsonb_array_elements(public.admin_calificaciones_establecimiento('ca200000-0000-0000-0000-000000000001')) e where e->>'estrellas' = '2'), 'excluir', 'corto')$$,
   '22023', null, 'moderar exige motivo de al menos 10 caracteres');
 select lives_ok($$select public.admin_moderar_calificacion((select (e->>'id')::uuid from jsonb_array_elements(public.admin_calificaciones_establecimiento('ca200000-0000-0000-0000-000000000001')) e where e->>'estrellas' = '2'), 'excluir', 'Patrón de votos automatizados detectado')$$,
-  'admin excluye una calificación con motivo');
+  'admin con sesión reciente excluye una calificación con motivo');
 select results_eq($$select total, promedio from public.resumen_calificaciones where establecimiento_id = 'ca200000-0000-0000-0000-000000000001'$$,
   $$values (1, 5.00::numeric(3,2))$$, 'la exclusión sale del promedio sin cambiar estrellas');
 select throws_ok($$select public.admin_moderar_calificacion((select (e->>'id')::uuid from jsonb_array_elements(public.admin_calificaciones_establecimiento('ca200000-0000-0000-0000-000000000001')) e where e->>'estrellas' = '2'), 'excluir', 'Repetir exclusión de nuevo')$$,
