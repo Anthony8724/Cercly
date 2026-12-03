@@ -2,6 +2,14 @@ import 'package:http/http.dart' as http;
 
 import 'actualizacion_103.dart';
 import 'billing_functional_options.dart';
+import 'busqueda_options.dart';
+import 'calificaciones_options.dart';
+import 'ofertas_options.dart';
+
+/// Rechazo local del perfil HTTP, no un fallo de conectividad.
+final class AlphaOperationBlocked extends http.ClientException {
+  AlphaOperationBlocked() : super('Operación fuera del perfil funcional de Cercly.');
+}
 
 /// Limita el cliente Supabase del release funcional a los contratos de Alpha.
 /// Supabase sigue autenticando y aplicando RLS. Este filtro no otorga permisos.
@@ -47,6 +55,23 @@ final class AlphaSupabaseClient extends http.BaseClient {
     'ugc_mis_denuncias',
     'ugc_normas_publicacion',
     'ugc_revisar_denuncia',
+  };
+  static const _calificaciones = {
+    'mi_calificacion_establecimiento',
+    'calificar_establecimiento',
+    'eliminar_mi_calificacion',
+    'estadisticas_calificaciones_establecimiento',
+    'admin_calificaciones_establecimiento',
+    'admin_moderar_calificacion',
+  };
+  static const _busqueda = {
+    'buscar_establecimientos_v2',
+    'sugerencias_busqueda',
+  };
+  static const _ofertas = {
+    'ofertas_establecimiento_gestion',
+    'guardar_oferta_establecimiento',
+    'eliminar_oferta_establecimiento',
   };
   static const _comercial = {
     'monetizacion_panel_resumen',
@@ -120,7 +145,10 @@ final class AlphaSupabaseClient extends http.BaseClient {
                     actualizacion?.value.fcm == true &&
                     ruta == 'evaluar-promocion-push')),
       ['rest', 'v1', 'rpc', final rpc] => metodo == 'POST' && _admiteRpc(rpc),
-      ['rest', 'v1', final tabla] => _tables[tabla]?.contains(metodo) == true,
+      ['rest', 'v1', final tabla] =>
+        _tables[tabla]?.contains(metodo) == true ||
+            (CalificacionesOptions.habilitadas &&
+                tabla == 'resumen_calificaciones' && metodo == 'GET'),
       ['storage', 'v1', 'object', 'sign', final bucket, _, ...] =>
         metodo == 'POST' && _buckets.contains(bucket),
       ['storage', 'v1', 'object', final bucket, _, ...] =>
@@ -133,6 +161,11 @@ final class AlphaSupabaseClient extends http.BaseClient {
 
   bool _admiteRpc(String rpc) {
     if (_rpc.contains(rpc)) return true;
+    if (CalificacionesOptions.habilitadas && _calificaciones.contains(rpc)) {
+      return true;
+    }
+    if (BusquedaOptions.v2Habilitada && _busqueda.contains(rpc)) return true;
+    if (OfertasOptions.habilitadas && _ofertas.contains(rpc)) return true;
     if (!Actualizacion103.habilitada) return false;
     final capacidades = actualizacion?.value;
     if (capacidades == null) return false;
@@ -153,9 +186,7 @@ final class AlphaSupabaseClient extends http.BaseClient {
   @override
   Future<http.StreamedResponse> send(http.BaseRequest request) {
     if (!_admite(request.method, request.url)) {
-      throw http.ClientException(
-        'Operación fuera del perfil funcional de Cercly.',
-      );
+      throw AlphaOperationBlocked();
     }
     request.followRedirects = false;
     return _transport.send(request);
