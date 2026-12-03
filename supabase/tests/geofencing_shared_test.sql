@@ -1,5 +1,9 @@
 -- Synthetic fixtures, only inside an isolated transaction.
 begin;
+-- Desde 20261126024942 los canales de proximidad están cerrados por defecto.
+-- Esta suite prueba la lógica de reservas, no el interruptor: los abre solo
+-- dentro de su transacción (rollback al final).
+update cercly_notification_private.proximidad_controles set radar=true, geofencing=true, fcm=true;
 select plan(34);
 insert into auth.users(id,email,raw_user_meta_data) values
  ('e8100000-0000-4000-8000-000000000001','geo-one@cercly.test','{}'),
@@ -55,10 +59,13 @@ select is((select status from public.promotion_push_reservations where id=curren
 set local role authenticated;
 select set_config('request.jwt.claim.sub','e8100000-0000-4000-8000-000000000001',true);
 select set_config('request.jwt.claims','{"session_id":"e8100000-0000-4000-8000-000000000001"}',true);
-select lives_ok($$select public.finalizar_reserva_geofencing(current_setting('qa.geo_reservation')::uuid,'sent')$$,'owner finalizes local delivery');
-select lives_ok($$select public.finalizar_reserva_geofencing(current_setting('qa.geo_reservation')::uuid,'failed')$$,'repeat finalization is harmless');
+-- 'sent' exige presentación autorizada (20261126024942, cubierto en
+-- proximidad_validacion_entrega_test.sql). Aquí se conserva la comprobación
+-- de idempotencia con un cierre válido sin presentación: 'failed'.
+select lives_ok($$select public.finalizar_reserva_geofencing(current_setting('qa.geo_reservation')::uuid,'failed')$$,'owner finalizes local delivery');
+select lives_ok($$select public.finalizar_reserva_geofencing(current_setting('qa.geo_reservation')::uuid,'sent')$$,'repeat finalization is harmless');
 reset role;
-select is((select status from public.promotion_push_reservations where id=current_setting('qa.geo_reservation')::uuid),'sent','repeat keeps first status');
+select is((select status from public.promotion_push_reservations where id=current_setting('qa.geo_reservation')::uuid),'failed','repeat keeps first status');
 set local role authenticated;
 select set_config('request.jwt.claim.sub','e8100000-0000-4000-8000-000000000002',true);
 select set_config('request.jwt.claims','{"session_id":"e8100000-0000-4000-8000-000000000002"}',true);

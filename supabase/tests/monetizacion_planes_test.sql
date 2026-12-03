@@ -28,9 +28,13 @@ select cercly_comercial_privado.fijar_autorizacion(
   'a1000000-0000-4000-8000-000000000002', 'a2000000-0000-4000-8000-000000000003', true
 );
 
-select ok((select count(*) = 7 and bool_and(c.relrowsecurity)
+-- Migraciones posteriores añadieron tablas al esquema: se exige RLS y ningún
+-- privilegio de cliente en todas, en vez de un recuento fijo.
+select ok((select count(*) >= 7 and bool_and(c.relrowsecurity)
+  and not bool_or(has_table_privilege('anon', c.oid, 'select,insert,update,delete')
+               or has_table_privilege('authenticated', c.oid, 'select,insert,update,delete'))
   from pg_class c join pg_namespace n on n.oid = c.relnamespace
-  where n.nspname = 'cercly_comercial_privado' and c.relkind = 'r'), 'las siete tablas comerciales aplican RLS');
+  where n.nspname = 'cercly_comercial_privado' and c.relkind = 'r'), 'todas las tablas comerciales aplican RLS sin acceso de cliente');
 select ok(not has_schema_privilege('authenticated','cercly_comercial_privado','usage')
   and not has_schema_privilege('service_role','cercly_comercial_privado','usage')
   and not has_table_privilege('authenticated','cercly_comercial_privado.derechos','insert')
@@ -236,6 +240,11 @@ select is((select count(*)::int from public.promociones where id in
   ('a3000000-0000-4000-8000-000000000001','a3000000-0000-4000-8000-000000000004')),
   2,'revocación y caducidad conservan las promociones orgánicas');
 select public.configurar_mis_alertas_geofencing(true,true);
+-- El canal geofencing está cerrado por defecto desde 20261126024942; esta
+-- aserción prueba la independencia respecto del plan, no el interruptor.
+reset role;
+update cercly_notification_private.proximidad_controles set geofencing=true;
+set local role authenticated;
 select is((select count(*)::int from public.reservar_promocion_geofencing(
   'a3000000-0000-4000-8000-000000000001','a4000000-0000-4000-8000-000000000010',0.1,0,10,
   statement_timestamp(),-300::smallint)), 1,'A admite una reserva de proximidad después de revocar el plan del comercio');
