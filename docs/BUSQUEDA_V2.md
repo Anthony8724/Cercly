@@ -179,13 +179,7 @@ Son mediciones, no estimaciones.
   - Causa: la frase se amplía a «barberías» y «peluquerías». Con 9 % de coincidencia
     por término, son unos 9 000 candidatos y cada uno recalcula `to_tsvector` del
     nombre y la descripción para la cobertura.
-  - Propuestas, **no implementadas**:
-    1. Columnas `tsvector` generadas y almacenadas para nombre y descripción, para no
-       recalcularlas. Añade columnas a `establecimientos` y requiere revisar los
-       clientes que hagan `select *`.
-    2. Un tope de candidatos (por ejemplo, los 1 000 mejores por `ts_rank` del
-       índice) antes de la puntuación completa. El total de resultados pasaría a
-       ser aproximado.
+  - Queda registrada como mejora futura (ver «Mejoras futuras»).
 - Hallazgos que cambiaron el diseño durante la medición:
   - **Planes genéricos.** Tras 5 llamadas en la misma sesión, PL/pgSQL reutilizaba
     un plan genérico del RPC: «hamburguesas» pasaba de 35 a 560 ms. Ambas funciones
@@ -205,8 +199,10 @@ Son mediciones, no estimaciones.
   `graphql_public`. Está en el checklist del Bloque 8 (verificación de solo lectura en
   Staging y Producción).
 - **Lista de pendientes de los GIN.** Tras una importación masiva (por ejemplo, un
-  lote OSM), las búsquedas pueden ir lentas hasta que pase autovacuum. Después de
-  importar, ejecutar `select gin_clean_pending_list(...)` o `vacuum` sobre las tablas.
+  lote OSM), las búsquedas pueden ir lentas hasta que pase autovacuum. El
+  procedimiento de importación (`supabase/importacion_osm_tulcan/README.md`) incluye
+  un `vacuum (analyze)` posterior sobre `establecimientos` y `promociones`. También
+  está en el checklist del Bloque 8.
 
 - Requiere instalar `pg_trgm` y `unaccent` en el esquema `extensions` de cada entorno
   (autorización del titular).
@@ -219,3 +215,25 @@ Son mediciones, no estimaciones.
   paquete del Bloque 8, primero solo en Staging.
 - Revisar el diccionario con negocios reales del piloto. No se han añadido productos
   de negocios reales.
+
+## Mejoras futuras
+
+### Columnas `tsvector` guardadas (consultas que amplían a subcategorías grandes)
+
+- **Medición que la motiva** (local, perfil extremo, 50 254 fichas, 9 % de
+  coincidencia por término): «cortarme el pelo» tarda 414,6 ms de mediana. Con el
+  perfil realista (OSM de Tulcán + 20 000 fichas, 1,3 %) tarda 57,2 ms.
+- **Causa:** la frase se amplía a «barberías» y «peluquerías». Cada candidato (unos
+  9 000 en el perfil extremo) recalcula `to_tsvector` del nombre y la descripción
+  para la cobertura.
+- **Criterio de activación:** latencia **real en Producción** por encima de 300 ms en
+  consultas habituales, medida en el servidor (por ejemplo, `pg_stat_statements`)
+  durante un periodo representativo. Las mediciones locales no bastan para activarla.
+- **Opción preferida por el titular:** columnas `tsvector` generadas y almacenadas en
+  `public.establecimientos` para nombre y descripción. Requisito previo: revisar
+  todos los clientes y RPC que usan `select *` o `to_jsonb(e)` sobre la tabla
+  (versiones distribuidas incluidas), porque las columnas nuevas aparecerían en
+  sus respuestas.
+- **Alternativa descartada por ahora:** un tope de unos 1 000 candidatos antes de la
+  puntuación completa. Haría aproximado el total de resultados.
+

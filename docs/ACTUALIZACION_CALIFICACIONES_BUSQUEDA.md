@@ -222,7 +222,8 @@ Diseño, ponderaciones, pruebas y mediciones: [`BUSQUEDA_V2.md`](BUSQUEDA_V2.md)
 - Rendimiento (medianas, como `anon`; detalle en `BUSQUEDA_V2.md`):
   - realista (OSM de Tulcán + 20 000 sintéticas, 1,3 % por término): de 4 a 57 ms;
   - extremo (50 000, 9 % por término): de 4 a 415 ms. «cortarme el pelo» supera los
-    300 ms; hay una optimización propuesta, no implementada.
+    300 ms. Queda como mejora futura con criterio de activación (latencia real
+    en Producción > 300 ms); la opción preferida son columnas `tsvector` guardadas.
   - El RPC antiguo tarda 4,6–5,0 s.
 - No aplicado en Staging ni en Producción. Las extensiones no están autorizadas por ahora.
 - Sin datos de negocios reales: el diccionario solo contiene términos genéricos y las
@@ -261,5 +262,11 @@ y comprobaciones posteriores. Se aplica primero en Staging y solo con autorizaci
   - Si aparece cualquier esquema adicional, **no desplegar** y avisar al titular.
 - [ ] Medir en Staging el bloqueo de la creación de los índices GIN (sin
   `CONCURRENTLY`, dentro de la transacción de la migración).
-- [ ] Manifiesto del harness actualizado con las migraciones de los Bloques 1 y 4.
+- [ ] Después de aplicar `20261203120000` en un entorno con datos, y tras cualquier
+  importación masiva (lotes OSM), ejecutar fuera de una transacción
+  `vacuum (analyze) public.establecimientos;` y
+  `vacuum (analyze) public.promociones;`. Procedimiento en
+  `supabase/importacion_osm_tulcan/README.md`.
+- [x] Manifiesto del harness actualizado con las migraciones de los Bloques 1 y 4
+  (`scripts/test_supabase_security_local.py`).
 
