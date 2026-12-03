@@ -545,6 +545,26 @@ Revisado sobre `c743df5` (`lib/features/ugc/ugc_service.dart` y
 - La app 1.0.3 no puede crear denuncias de tipo `oferta`: no tiene esa opción.
 - No se ha cambiado el comportamiento del servidor para compensarlo.
 
+## Bloque 8: Staging, fase 1 y ensayo de las fases 2a y 2b (03/12/2026)
+
+- **Fase 1 (solo lectura) ejecutada.** Staging tiene **41** migraciones, no 51; faltan
+  10.
+- **Decisión del titular:** llevar Staging primero a las 51 de Producción (fase 2a) y
+  después aplicar el Bloque 8 (fase 2b).
+- **Plan 2a:** `generar_plan_staging_41_51.py`. Es idéntico al plan del expediente del
+  28/11, y las huellas de las 10 están verificadas.
+- **Ensayo local sin red** sobre el respaldo real (`bloque8_ensayo_staging.py`):
+  - deriva 0;
+  - 2a: `CERCly_51_PASS`, con `revision_global` pasando a `false`;
+  - 2b: `CERCLY_BLOQUE8_54_PASS`;
+  - suites nuevas 84/84, 122/122 y 79/79.
+
+  Detalle en `DESPLIEGUE_BLOQUE8_STAGING.md`, apartado 10.
+- **Corrección de pruebas:** las 3 suites nuevas fijan `auth.sessions.created_at`, que
+  en GoTrue no tiene valor por defecto.
+- **Pendiente:** autorización de la fase 2a. Nada escrito en Staging; nada en
+  Producción.
+
 ## Checklist del Bloque 8 (acumulado)
 
 Requisitos del paquete según la sección 9: contenido de las migraciones, orden,

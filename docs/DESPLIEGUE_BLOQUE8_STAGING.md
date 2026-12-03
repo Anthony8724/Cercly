@@ -1,6 +1,11 @@
 # Bloque 8. Paquete de despliegue en Staging (calificaciones, buscador v2 y productos)
 
-Estado: **preparado, sin ejecutar.** No se ha conectado nada a Staging ni a Producción.
+Estado (03/12/2026):
+- **Fase 1 (solo lectura) ejecutada en Staging.** Staging tiene **41** migraciones, no 51.
+- **Fases 2a (41 → 51) y 2b (51 → 54): preparadas y ensayadas en local** sobre el
+  respaldo real de Staging (apartado 10). **No se ha escrito nada en Staging.** Nada en
+  Producción.
+
 Cada paso remoto de este documento espera la autorización expresa del titular.
 Producción necesita un paquete aparte, después de validar Staging.
 
@@ -60,12 +65,15 @@ Producción.
 >
 > Cualquier redefinición futura de esa función debe mantener las dos copias iguales.
 
-### Estado de Staging: desconocido, se comprueba antes de nada
+### Estado de Staging: 41 migraciones (fase 1, 03/12)
 
-Staging tuvo SQL aplicado desde el panel sin historial, y su restauración seguía
-pendiente el 28/11. **Precondición:** el historial de Staging debe ser exactamente el
-de las 51 de Producción (paso 1 del procedimiento). Si no lo es, no se despliega y se
-informa al titular. Sin autorización no se ejecuta `migration repair`.
+La fase 1 encontró en Staging **41 migraciones**, la última `20261119001108`. Faltan 10
+de las 51 de Producción y no sobra ninguna. Decisión del titular: llevar Staging primero
+a las mismas 51 (fase 2a) y después aplicar el Bloque 8 (fase 2b). Las dos se
+describen en el apartado 10.
+
+**Precondición de la fase 2b:** el historial debe ser exactamente el de las 51 de
+Producción. Sin autorización no se ejecuta `migration repair`.
 
 ## 1. Contenido de las migraciones
 
@@ -445,13 +453,229 @@ Probado en local, todo sobre la misma base:
 7. Comprobar que la app 1.0.3 sigue funcionando contra Staging: búsqueda antigua,
    fichas y denuncias.
 
+## 10. Staging: fase 1 (hecha), fase 2a (41 → 51) y fase 2b (51 → 54)
+
+### 10.1 Fase 1: resultado y respaldo (03/12, solo lectura)
+
+| Comprobación | Resultado |
+|---|---|
+| Ref de `URL_STAGING` y `SUPABASE_URL_STAGING` | Coinciden; no es el de Producción |
+| Servidor | PostgreSQL 17.11; volcado con `pg_dump` 17.11 de la imagen supabase/postgres en contenedor efímero |
+| Historial | **41** migraciones, última `20261119001108`; faltan 10, no sobra ninguna. Idéntico a `cercly-staging-103-versiones.json` del 28/11 |
+| Índice del volcado | 1901 entradas, 74 `TABLE DATA`, sin faltantes |
+| Prueba HTTP | 406 `PGRST106`: `cercly_busqueda` no está expuesto |
+| Comprobación 9 | La FK de `cercly_rutas_privado.rutas_limites_usuarios` no está reconocida (su migración es una de las 10 que faltan); `revision_global = true` |
+| Datos | 13 establecimientos, 4 promociones. `pg_trgm` y `unaccent` no instaladas |
+
+**Respaldo** (es el respaldo de las dos fases; no se hace otro salvo que Staging cambie
+antes de aplicar): `~/RespaldosPrivados/Cercly/STAGING/20261203T121945Z-bloque8-fase1/`,
+permisos 0700, cifrado gpg simétrico AES256.
+
+| Archivo | SHA-256 |
+|---|---|
+| `staging-database.dump.gpg` | `e2452d8acaa17c346b0ec0153ff909f1b5020788482a5005a10c94925d9cf2cc` |
+| `staging-roles-no-passwords.sql.gpg` | `b798e31372ea7871cc7423e6665d6797acd56b98f1bab5d8773cf92bdafb9fd9` |
+| `manifest.json` | `273d5d162246f3ba168660ce68c1fa5b2035fa55447cb5042a73afd8d91d2d18` |
+
+Extensiones presentes en Staging según el índice del volcado: `pgcrypto`, `pg_stat_statements`,
+`postgis`, `supabase_vault`, `uuid-ossp`.
+
+### 10.2 Fase 2a: plan 41 → 51 (preparado, no aplicado)
+
+Las 10 migraciones que faltan, en el mismo orden y con el mismo contenido que en
+Producción:
+
+| Versión | Archivo | SHA-256 del archivo |
+|---|---|---|
+| 20261119231916 | `reconocer_cuota_rutas_eliminacion` | `e9b9c454edcbcdd06ac6fbbe59c595ec41985129af9e6e7a508b239ada4bad9f` |
+| 20261120034446 | `controles_ugc_cercly` | `294c65dd664dbd0a0861110c88c6fe73235acc9c54c073b09e37af79a6e003fe` |
+| 20261125180000 | `admin_usuarios_activos_detalle` | `560a70dd5f259d67efd130ccafcf3ae05e0a427e6f54fd6473f2e533794f30ca` |
+| 20261125213337 | `monetizacion_planes_derechos` | `e5a3f8a565b3a1af45b94fc668683facbe11acea83c60fe123795602c5300dd8` |
+| 20261125213338 | `monetizacion_operaciones_locales` | `fd9ce7fcbc1e30a4bcf94f44f3c7fd41371060a27667c1f93b0da9b7ab7f47d4` |
+| 20261125215900 | `monetizacion_panel_resumen` | `a9e2d1cbcfb77eae3ea73cb4c28afdee1133a64eb6ee6b9e37b3575292e1de66` |
+| 20261126001850 | `monetizacion_patrocinios` | `08d0c61418874ea46021bee6c971bec2905059158d34b80cafe4b090eb565216` |
+| 20261126005705 | `monetizacion_metricas_patrocinio` | `108925821287eb453f397cfdd0554632edc9614800213b13ec9b603205723a01` |
+| 20261126024942 | `proximidad_validacion_entrega` | `71228fe95556d8ef02574d5f36d2ffdea7d6f531e4679fd80935e49c7521c18b` |
+| 20261128145952 | `cercly_actualizacion_103` | `562714357d59077718667be9615ba903a4722631d55b455738addaa9f2a14789` |
+
+**Verificación de huellas frente al expediente de Producción:**
+
+| Evidencia | Qué cubre | Resultado |
+|---|---|---|
+| Plan de Staging del 28/11 (`cercly-staging-103-plan.sql`, generado desde `f0ee9ad`, nunca aplicado) | Las 10, archivo completo | **Idénticas byte a byte** |
+| `plan-produccion-103-7.sql` (lo aplicado en Producción el 28/11, `CERCLY_PROD_51_PASS`) | Las 7 del lote 1.0.3 (`20261125213337` … `20261128145952`) | **Idénticas** (normalizando el troceado por sentencias del formato CLI) |
+| `schema_migrations` real de Producción en el respaldo verificado `pre-estadisticas-20261126T035438Z` (SHA256SUMS comprobado) | `20261119231916` y `20261120034446` | **Idénticas** (normalizadas) |
+| — | `20261125180000` | **No verificable contra Producción:** la única evidencia posterior es el respaldo cifrado del 28/11, cuya frase no está disponible. Coincide con el plan del 28/11. No es una discrepancia, pero queda sin contraste directo |
+
+No hay registros del 19-20/11 aparte del respaldo `pre-estadisticas` citado.
+
+**Plan:** `scripts/sql_local_pg/generar_plan_staging_41_51.py` lo regenera desde el
+repositorio y es **idéntico** al plan del expediente del 28/11 (SHA-256
+`ac8c9e811685a109e0fcdfc39cb76957d2bf8a91c742a2483e32fbd8f7769552`). Mismo método de lista
+cerrada que el apartado 2:
+1. Bloquea `supabase_migrations.schema_migrations`.
+2. Aborta si el historial no es exactamente el de las 41 actuales.
+3. Aplica las 10 en orden y las registra.
+4. Exige 51 al final, las barreras `cercly_actualizacion_103()` todas apagadas, los
+   permisos de `admin_usuarios_activos_detalle`, ningún `usage` sobre
+   `cercly_comercial_privado` y que no exista `cercly_difusion_privado`.
+5. `commit` en **una sola transacción** e imprime `CERCly_51_PASS`.
+
+Quedan fuera las 4 de Billing y difusión (`20261125214746`, `20261126022222`,
+`20261126122041`, `20261128085703`) y `20261202230000`.
+
+**Efectos laterales de la fase 2a en Staging** (los mismos que tuvo Producción):
+- instala `btree_gist` (`20261120034446`) y **`pg_cron`** (`20261126005705`), que hoy
+  no están en Staging;
+- programa el trabajo `cercly-retencion-metricas` (cada hora, minuto 15): purga de
+  métricas, sin HTTP;
+- crea los esquemas de monetización del lote 1.0.3 con todas las barreras apagadas.
+
+### 10.3 Fase 2b: plan 51 → 54
+
+El plan del apartado 2 (`generar_plan_bloque8.py`, SHA-256
+`1220742e24b90ac8c7e8ce065d355feb125831c78782e6d97edd34a15c5c3f80`), sin cambios. Instala
+`pg_trgm` y `unaccent` en `extensions`.
+
+### 10.4 Ensayo local sobre el respaldo real (03/12)
+
+Script: `scripts/sql_local_pg/bloque8_ensayo_staging.py CARPETA_FASE1`.
+
+**Condiciones:**
+- descifra el respaldo (huellas del `manifest.json` comprobadas antes y después) en una
+  subcarpeta 0700 de la carpeta privada;
+- restaura en supabase/postgres 17.11, contenedor `--rm`, **`--network none`**
+  (comprobado con `podman inspect`), sin más volumen que esa subcarpeta en solo
+  lectura;
+- usa la configuración real de la imagen (`-D /etc/postgresql`, con supautils) y
+  pg_cron con los trabajos desactivados (`cron.launch_active_jobs=off`);
+- restaura en una transacción en `cercly_restore`, igual que el 28/11;
+- aplica los planes como `postgres` (no superusuario, miembro de
+  `supabase_privileged_role`), como haría la conexión del pooler;
+- al terminar detiene el contenedor, borra con `shred -u -z` los archivos descifrados,
+  y cifra y borra los registros. Solo quedan en claro `informe.json` y `deriva.json`
+  (metadatos, sin filas).
+
+**Resultado final** (`ensayo-20261203T123653Z`):
+
+| Paso | Resultado |
+|---|---|
+| Descifrado | PASS, huellas verificadas |
+| Restauración | PASS en una transacción; 2 roles de origen creados; 0 errores en atributos de roles |
+| Historial restaurado | 41, idéntico al esperado |
+| **Deriva de esquema** frente a las 41 del repositorio | **0 diferencias** en 766 objetos (ver nota) |
+| Plan 2a | `CERCly_51_PASS` |
+| Comprobaciones tras 2a | Historial 51 / `20261128145952` / 0 / 0; **0 FK privadas sin reconocer; `revision_global = false`** (antes `true`) |
+| Plan 2b | `CERCLY_BLOQUE8_54_PASS` |
+| Comprobaciones tras 2b | 54 / `20261203150000` / 3 / 0; `pg_trgm` y `unaccent` en `extensions`; objetos nuevos presentes; denuncias con `oferta`; 5 índices válidos; RLS en las 6 tablas; `anon` solo ejecuta las 2 RPC de búsqueda; ningún cliente escribe tablas ni lee calificaciones; 0 FK sin reconocer; `revision_global = false`; humo `anon`: 0 resultados para «farmacia», 1 sugerencia para «far» |
+| Archivos sin cifrar al final | Ninguno |
+
+**Nota sobre la deriva.** Se comparan funciones (definición, ACL y SECURITY DEFINER),
+tablas, columnas y ACL, restricciones, índices, políticas, disparadores (incluidos los de
+`auth.users`), tipos, configuraciones de texto y extensiones de `public`, `staging` y
+`cercly_*`.
+- Frente a la base de 41 recién migrada salen 20 diferencias: ACL vacías en Staging
+  frente a `postgres=…/postgres` en 15 tablas y esquemas privados, y 3 CHECK con
+  paréntesis distintos.
+- **Las 20 las produce el propio `pg_dump`/`pg_restore`:** `pg_dump` omite las ACL
+  iguales a las de por defecto del dueño, y la restauración vuelve a analizar los CHECK.
+- Comprobado haciendo pasar la referencia de 41 por el mismo volcado y restauración: las
+  20 aparecen idénticas, y no queda ninguna otra. El script compara ya contra la
+  referencia volcada.
+- **No hay cambios hechos desde el panel sin historial.**
+
+**Suites pgTAP sobre la copia** (comparadas con una cadena limpia de 51 y de 54):
+
+| Suite | Tras 2a | Tras 2b | Limpia |
+|---|---|---|---|
+| `calificaciones_establecimientos_test` | no aplica (aún no existe) | **84/84** | 84/84 |
+| `busqueda_establecimientos_v2_test` | no aplica | **122/122** | 122/122 |
+| `ofertas_establecimientos_test` | no aplica | **79/79** | 79/79 |
+| `account_deletion_test` / `account_deletion_policy_test` | 24/24, 20/20 | 24/24, 20/20 | igual |
+| `rutas_account_deletion_test` / `fcm_account_deletion_test` | 15/15, 42/42 | 15/15, 42/42 | igual |
+| Totales | 16 PASS / 25 FAIL, ok 776 | 19 PASS / 22 FAIL, ok 1061 | 54: 23 PASS / 18 FAIL |
+
+Las 8 suites que difieren de la cadena limpia son **las mismas, con las mismas cifras,
+tras 2a y tras 2b**: el Bloque 8 no introduce ninguna diferencia.
+
+Todas cuentan tablas enteras dando por hecho que están vacías. Es el problema ya
+anotado en `PENDIENTES.md` (B) del 28/11:
+- `aislamiento_eliminacion_normal_qa_test` nº 15 y `guarda_sujetos_qa_test` nº 5 y 31:
+  `count(*)` de `resultados_supresion`;
+- `modelo_osm_postgis_test` nº 1, 2, 6 y 8 y `refinar_taxonomia_osm_test` nº 1:
+  «exactamente 12 categorías activas»;
+- `correcciones_aplicadas_test` y `correcciones_casos_adicionales_test`: subconsulta
+  sin filtro, «more than one row»;
+- `consulta_establecimientos_cercanos_test` (16/19 frente a 14/19) y
+  `supresion_revisada_test` ya fallan en limpio.
+
+**Hallazgo corregido durante el ensayo.** En Staging (GoTrue real),
+`auth.sessions.created_at` no tiene valor por defecto. El arranque local sí tiene
+`default now()`.
+- Las 3 suites nuevas insertaban sesiones sin `created_at`. En la copia de Staging, la
+  de calificaciones se cortaba en el nº 75 con «Autenticación reciente requerida».
+- Corregido en las suites (commit `76a8ff5`), no en las migraciones. Regresión limpia
+  de 54 sin cambios por suite.
+- Afecta solo a las pruebas: GoTrue siempre rellena `created_at`.
+
+**Intentos previos del ensayo**, conservados cifrados en sus carpetas `ensayo-*`:
+1. Dos se detuvieron por la deriva aparente del volcado.
+2. Dos fallaron en el plan 2a con «must be owner of table objects», porque el
+   contenedor arrancó sin supautils. Esa configuración no es la de Staging.
+
+### 10.5 Riesgos de las fases 2a y 2b
+
+| Riesgo | Mitigación |
+|---|---|
+| Staging cambia entre el respaldo y la aplicación | La guarda de 41 aborta. Si cambia, nuevo respaldo y nuevo ensayo |
+| 2a instala `pg_cron` y `btree_gist` y programa una purga horaria | Es lo mismo que Producción desde el 28/11. Requiere la autorización de la fase 2a |
+| `20261125180000` sin contraste directo con Producción | Coincide con el plan aprobado del 28/11. Se puede leer el `schema_migrations` de Producción en solo lectura si el titular lo autoriza |
+| Barreras del lote 1.0.3 | El plan exige que todas sigan apagadas antes del `commit` |
+| Bloqueos durante 2b | Con 13 establecimientos y 4 promociones, los índices GIN son inmediatos; `lock_timeout` 5 s |
+| Suites que cuentan tablas enteras | No miden el despliegue (B de `PENDIENTES.md`); los resultados decisivos son las comprobaciones de solo lectura y las suites nuevas y de supresión |
+| El pooler no permite lo mismo que el contenedor | El ensayo usa `postgres` sin superusuario con supautils, como el pooler; las políticas sobre `storage.objects` pasan por `policy_grants` |
+
+### 10.6 Recuperación por fase
+
+**Fase 2a**
+- **Fallo durante el plan:** una transacción; no queda nada a medias. No se reintenta
+  sin el titular.
+- **Fallo después del `commit`:**
+  1. Las barreras 1.0.3 están apagadas: la app no usa los objetos nuevos. Primero se
+     revisa sin tocar nada.
+  2. No hay script de reversión del lote 1.0.3; tampoco lo hubo en Producción. La
+     recuperación es **restaurar el respaldo del apartado 10.1** (`pg_restore` en una
+     transacción, con autorización), con el método probado ahora en local.
+  3. `pg_cron`: desprogramar `cercly-retencion-metricas` antes de restaurar.
+
+**Fase 2b**
+- **Fallo durante el plan:** una transacción.
+- **Fallo después:** lo descrito en el apartado 8. Primero los flags apagados; después
+  `bloque8_revertir_20261203.sql` (probado: vuelve a la huella exacta de 51); por
+  último, el respaldo.
+- Si 2b se revierte, Staging queda en 51, igual que Producción.
+
+### 10.7 Si se autoriza
+
+**Fase 2a**
+1. Repetir en solo lectura la lectura del historial (41) y la prueba HTTP.
+2. Aplicar `plan_41_51.sql`, regenerado fuera del repositorio y con su SHA-256
+   comprobado, con `psql -X -v ON_ERROR_STOP=1`. La conexión va en variables `PG*`, como
+   en la fase 1, nunca en la línea de órdenes. Espera `CERCly_51_PASS`.
+3. Comprobaciones con `-v fase=antes`. Espera 51 / 0 / 0, 0 FK sin reconocer y
+   `revision_global = false`.
+
+**Fase 2b** (autorización aparte): los apartados 2 y 9.
+
 ## Autorizaciones que se piden
 
-1. **Fase 1, autorizada el 03/12:** ejecutar en Staging los pasos 1 a 4 del apartado 7
-   (respaldo, comprobaciones «antes», prueba HTTP y `supabase migration list`).
-2. Si el historial es exactamente el de las 51: aplicar el plan de lista cerrada,
-   que incluye instalar `pg_trgm` y `unaccent` en `extensions`.
-3. Las comprobaciones posteriores del apartado 9, incluidos los `vacuum (analyze)`.
+1. **Fase 1, autorizada y ejecutada el 03/12:** pasos 1 a 4 del apartado 7. Resultado:
+   41 migraciones (apartado 10.1).
+2. **Fase 2a, pendiente:** aplicar en Staging el plan 41 → 51 (apartado 10.2). Instala
+   `btree_gist` y `pg_cron`, y programa la purga horaria, igual que en Producción.
+3. **Fase 2b, pendiente y después de 2a:** aplicar el plan del apartado 2, que instala
+   `pg_trgm` y `unaccent` en `extensions`.
+4. Las comprobaciones posteriores del apartado 9, incluidos los `vacuum (analyze)`.
 
 La reversión, `migration repair` y cualquier paso en Producción quedan fuera de esta
 autorización.
