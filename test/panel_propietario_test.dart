@@ -238,6 +238,7 @@ Future<void> _abrir(
   WidgetTester tester,
   _Repo repo, {
   SkyEnvironment entorno = SkyEnvironment.dia,
+  bool mostrarOfertas = false,
 }) async {
   await tester.pumpWidget(
     RepaintBoundary(
@@ -250,7 +251,10 @@ Future<void> _abrir(
           selected: AccountMode.propietario,
           select: (_) async {},
           refresh: () async {},
-          child: PanelPropietarioScreen(repository: repo),
+          child: PanelPropietarioScreen(
+            repository: repo,
+            mostrarOfertas: mostrarOfertas,
+          ),
         ),
       ),
     ),
@@ -355,6 +359,16 @@ void main() {
     expect(find.text('Plan Impulso vencido'), findsOneWidget);
     expect(find.text('Venció el 24/11/2026, 17:00 (Ecuador)'), findsOneWidget);
     expect(find.textContaining('cupos disponibles'), findsNothing);
+  });
+
+  testWidgets('productos y servicios solo aparecen con su flag', (
+    tester,
+  ) async {
+    await _abrir(tester, _Repo(lista: [_cafe]));
+    expect(find.byKey(const Key('gestionar-ofertas')), findsNothing);
+    await _abrir(tester, _Repo(lista: [_cafe]), mostrarOfertas: true);
+    await _desplazar(tester, find.byKey(const Key('gestionar-ofertas')));
+    expect(find.text('Productos y servicios'), findsOneWidget);
   });
 
   testWidgets(
