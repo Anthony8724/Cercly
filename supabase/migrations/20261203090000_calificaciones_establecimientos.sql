@@ -480,9 +480,10 @@ end $$;
 
 -- Eliminación de cuentas: las calificaciones son datos personales que se
 -- suprimen en cascada; la traza de moderación pierde el actor. Se amplía la
--- lista cerrada de referencias reconocidas: copia exacta de la definición de
--- 20261202230000_registrar_fk_monetizacion_eliminacion.sql más dos filas nuevas
--- al final. Toda redefinición futura debe partir de la última vigente.
+-- lista cerrada de referencias reconocidas con dos filas al final. La
+-- definición es IDÉNTICA a la de 20261202230000_registrar_fk_monetizacion_eliminacion.sql
+-- (que ya incluye estas dos filas), para que el resultado no dependa del orden
+-- en que se apliquen. Toda redefinición futura debe mantener ambas copias iguales.
 create or replace function cercly_account_private.es_referencia_identidad_plataforma(p_constraint oid)
 returns boolean language sql stable security definer set search_path='' as $$
  select exists (
