@@ -8,6 +8,10 @@ import '../../../sky/sky_theme.dart';
 
 import '../../auth/services/auth_service.dart';
 import '../widgets/moderacion_establecimiento_dialog.dart';
+import '../../../config/calificaciones_options.dart';
+import '../../calificaciones/calificaciones_disponibilidad.dart';
+import '../../calificaciones/screens/calificaciones_admin_screen.dart';
+import '../../calificaciones/services/calificacion_service.dart';
 import 'estadisticas_administrador_screen.dart';
 import '../../auth/screens/account_mode_selector.dart';
 import '../../auth/screens/account_settings_screen.dart';
@@ -18,7 +22,15 @@ import '../../establecimientos/services/establecimiento_service.dart';
 import '../../solicitudes_establecimientos/screens/solicitudes_administrador_screen.dart';
 
 class PanelAdministradorScreen extends StatefulWidget {
-  const PanelAdministradorScreen({super.key});
+  const PanelAdministradorScreen({
+    this.mostrarCalificaciones = CalificacionesOptions.habilitadas,
+    this.calificacionesRepositorio,
+    super.key,
+  });
+
+  /// Acceso a las calificaciones desde la ficha (flag CERCLY_CALIFICACIONES).
+  final bool mostrarCalificaciones;
+  final CalificacionesGestionRepository? calificacionesRepositorio;
 
   @override
   State<PanelAdministradorScreen> createState() =>
@@ -248,6 +260,30 @@ class _PanelAdministradorScreenState extends State<PanelAdministradorScreen> {
                   valor:
                       '${_nombreEstado(establecimiento.estado)} · ${establecimiento.publicable ? 'Publicada' : 'No publicada'}',
                 ),
+                if (widget.mostrarCalificaciones &&
+                    CalificacionesDisponibilidad.instancia.disponible) ...[
+                  const SizedBox(height: 8),
+                  SizedBox(
+                    width: double.infinity,
+                    child: OutlinedButton.icon(
+                      key: Key('admin-calificaciones-${establecimiento.id}'),
+                      onPressed: () {
+                        Navigator.of(bottomSheetContext).pop();
+                        Navigator.of(context).push(
+                          MaterialPageRoute<void>(
+                            builder: (_) => CalificacionesAdminScreen(
+                              establecimientoId: establecimiento.id,
+                              nombreEstablecimiento: establecimiento.nombre,
+                              repositorio: widget.calificacionesRepositorio,
+                            ),
+                          ),
+                        );
+                      },
+                      icon: const Icon(Icons.star_outline_rounded),
+                      label: const Text('Calificaciones'),
+                    ),
+                  ),
+                ],
                 const SizedBox(height: 8),
                 SizedBox(
                   width: double.infinity,
